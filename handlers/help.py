@@ -1,5 +1,3 @@
-# 文件：astrbot_plugin_meme_maker_api/handlers/help.py (性能优化版)
-
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Dict

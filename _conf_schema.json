@@ -3,7 +3,7 @@
     "type": "string",
     "description": "【重要】Meme制作器API地址",
     "default": "http://127.0.0.1:2233/",
-    "hint": "请确保您的Meme-API服务正在此地址运行，并以'/'结尾",
+    "hint": "请确保您的 meme-generator-rs 服务正在此地址运行，并以 '/' 结尾",
     "obvious_hint": true
   },
   "timeout": {
@@ -53,7 +53,7 @@
       },
       "smart_reprompt": {
         "type": "object",
-        "description": "【新】智能重提示设置",
+        "description": "智能重提示设置",
         "items": {
           "enabled": {
             "type": "bool",
@@ -89,19 +89,19 @@
       },
       "send_as_zip_enabled": {
         "type": "bool",
-        "description": "【新】启用压缩包发送",
+        "description": "启用压缩包发送",
         "default": true,
-        "hint": "当图片数量超过下方设定的压缩包阈值时，是否打包成 .zip 文件发送"
+        "hint": "当图片数量超过下方设定的压缩包阈值时，是否打包成 .zip 文件发送（仅 aiocqhttp 群聊）"
       },
       "zip_threshold": {
         "type": "int",
-        "description": "【新】压缩包发送阈值",
+        "description": "压缩包发送阈值",
         "default": 20,
         "hint": "图片数 > 此值时，触发压缩包发送（需启用开关）"
       },
       "zip_use_base64": {
         "type": "bool",
-        "description": "【新】使用 Base64 方式发送ZIP包",
+        "description": "使用 Base64 方式发送ZIP包",
         "default": false,
         "hint": "兼容性最高的方式。推荐在 Docker 或分布式部署时开启。若Bot与协议端在同一文件系统下，可关闭以提升性能。"
       }

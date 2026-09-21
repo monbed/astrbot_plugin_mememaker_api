@@ -1,14 +1,8 @@
-import asyncio
-import random
-from typing import Dict, List
-
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
 import astrbot.api.message_components as Comp
 
-from ..models import MemeInfo, MemeParams
-from ..exceptions import ArgParseError, APIError
-from ..core.permission import perm_required, PermLevel
+from ..core.permission import perm_required
 
 class ManagementHandlers:
     """一个 Mixin 类，包含所有管理相关的指令处理器。"""
@@ -22,7 +16,7 @@ class ManagementHandlers:
                 return
 
             sub_command = args[0]
-            
+
             if sub_command == "查看":
                 target_group_id = args[1] if len(args) > 1 else event.get_group_id()
                 if not target_group_id:
@@ -83,7 +77,7 @@ class ManagementHandlers:
             if not keyword: yield event.plain_result("请输入要禁用的表情关键词。"); return
             if not (meme_info := self.meme_manager.find_meme_by_keyword(keyword)):
                 yield event.plain_result(f"找不到表情“{keyword}”。"); return
-            
+
             await self.recorder.set_meme_mode(meme_info.key, 'group', group_id, 'black')
             yield event.plain_result(f"✅ 已在当前群禁用表情“{meme_info.key}”。")
         except Exception as e: logger.error(f"分群禁用失败: {e}", exc_info=True); yield event.plain_result("操作失败...")
@@ -95,7 +89,7 @@ class ManagementHandlers:
             if not (group_id := event.get_group_id()):
                 yield event.plain_result("❌ 此指令不能在私聊中使用。"); return
             if not keyword: yield event.plain_result("请输入要启用的表情关键词。"); return
-            
+
             meme_info = self.meme_manager.find_meme_by_keyword(keyword)
             key_to_enable = meme_info.key if meme_info else keyword
 
@@ -117,7 +111,7 @@ class ManagementHandlers:
 
             rules = await self.recorder.get_manager_list(group_id)
             if not rules: yield event.plain_result("当前没有任何全局或本群表情管理规则。"); return
-            
+
             rule_texts = [f"• {key} ({'全局' if scope == 'global' else '本群'} { '白名单(默认禁用)' if mode == 'white' else '黑名单(禁用)'})" for key, scope, mode in rules]
             yield event.plain_result("--- 表情管理规则 ---\n" + "\n".join(rule_texts))
         except Exception as e: logger.error(f"查看管理列表失败: {e}", exc_info=True); yield event.plain_result("操作失败...")
@@ -129,7 +123,7 @@ class ManagementHandlers:
             if not arg_text: yield event.plain_result("请输入要设为白名单模式的表情关键词。"); return
             if not (meme_info := self.meme_manager.find_meme_by_keyword(arg_text)):
                 yield event.plain_result(f"找不到表情“{arg_text}”。"); return
-            
+
             await self.recorder.set_meme_mode(meme_info.key, 'global', '*', 'white')
             yield event.plain_result(f"✅ 已将表情“{meme_info.key}”设为全局白名单模式（默认禁用）。")
         except Exception as e: logger.error(f"全局禁用失败: {e}", exc_info=True); yield event.plain_result("操作失败...")

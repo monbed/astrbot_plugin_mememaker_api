@@ -1,16 +1,17 @@
 import asyncio
 import aiosqlite
+from pathlib import Path
 from astrbot.api import logger
-from typing import List, Tuple, Optional
+from typing import List, Tuple, Optional, Union
 
 class StatsRecorder:
     """负责管理插件的数据库读写（使用持久化连接和懒加载）"""
 
-    def __init__(self, db_path: str):
-        self.db_path = db_path
+    def __init__(self, db_path: Union[str, Path]):
+        self.db_path = str(db_path)
         self._conn: Optional[aiosqlite.Connection] = None
         self._lock = asyncio.Lock()
-        # 【新增】初始化状态标志
+        # 初始化状态标志
         self._initialized = False
 
     async def _get_connection(self) -> aiosqlite.Connection:
@@ -21,6 +22,8 @@ class StatsRecorder:
     async def close(self):
         if self._conn:
             await self._conn.close()
+            self._conn = None
+            self._initialized = False
             logger.info("数据库连接已成功关闭。")
             
     async def _initialize_db(self):
@@ -47,8 +50,12 @@ class StatsRecorder:
         except Exception as e:
             logger.error(f"插件数据库自动建表失败: {e}")
 
+    async def initialize(self):
+        """公开的初始化入口：供插件 initialize() 生命周期钩子提前建表，避免首个请求才建表。"""
+        await self._ensure_initialized()
+
     async def _ensure_initialized(self):
-        """【新增】守护函数：确保在执行任何操作前，数据库已初始化"""
+        """守护函数：确保在执行任何操作前，数据库已初始化"""
         if not self._initialized:
             async with self._lock:
                 # 再次检查，防止在等待锁的过程中，其他协程已经完成了初始化

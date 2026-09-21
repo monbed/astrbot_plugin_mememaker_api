@@ -2,11 +2,9 @@ import re
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from dateutil.relativedelta import relativedelta
-from typing import List
 
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api import logger
-import astrbot.api.message_components as Comp
 
 class StatisticsHandlers:
     """一个 Mixin 类，包含所有统计相关的指令处理器"""

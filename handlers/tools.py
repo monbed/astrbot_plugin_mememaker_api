@@ -1,8 +1,7 @@
 import re
 import asyncio
-from typing import Dict, Any, List, Optional
+from typing import Dict, List, Optional, Tuple
 
-import astrbot.api.message_components as Comp
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api import logger
 
@@ -73,7 +72,7 @@ class ToolHandlers:
         tasks = [self.api_client.upload_image(img_bytes) for img_bytes in images_to_upload]
         return await asyncio.gather(*tasks)
 
-    def _parse_resize_args(self, text: str) -> (Optional[int], Optional[int]):
+    def _parse_resize_args(self, text: str) -> Tuple[Optional[int], Optional[int]]:
         width, height = None, None
         if match := re.fullmatch(r"(\d{1,4})?[*xX, ](\d{1,4})?", text):
             w, h = match.groups()
@@ -82,7 +81,7 @@ class ToolHandlers:
             return width, height
         raise ArgParseError("缩放尺寸格式不正确，请使用如: 100x200, 100x, x200")
         
-    def _parse_crop_args(self, text: str, image_info: Dict) -> (int, int, int, int):
+    def _parse_crop_args(self, text: str, image_info: Dict) -> Tuple[int, int, int, int]:
         if match := re.fullmatch(r"(\d{1,4})[, ](\d{1,4})[, ](\d{1,4})[, ](\d{1,4})", text):
             return tuple(map(int, match.groups()))
         img_w, img_h = image_info["width"], image_info["height"]

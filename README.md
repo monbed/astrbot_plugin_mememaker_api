@@ -1,72 +1,83 @@
 # AstrBot 表情包制作 & 图片工具插件 (Meme Maker API)
 
-![Python](https://img.shields.io/badge/python-3.8+-blue.svg)
-![AstrBot](https://img.shields.io/badge/AstrBot-v3.5+-green.svg)
-![Version](https://img.shields.io/badge/plugin--version-5.1.0-blue)
+![Python](https://img.shields.io/badge/python-3.12+-blue.svg)
+![AstrBot](https://img.shields.io/badge/AstrBot-v4.16+-green.svg)
+![Version](https://img.shields.io/badge/plugin--version-2.0.0-blue)
+![License](https://img.shields.io/badge/license-AGPL--3.0-orange)
 
-这是一款为 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 设计的功能强大、高度模块化的表情包制作与图片处理插件。它通过连接后端 API 服务（如 [Meme-Generator](https://github.com/MeetWq/meme-generator)），为您的聊天机器人带来无穷的乐趣和实用性。
+这是一款为 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 设计的功能强大、高度模块化的表情包制作与图片处理插件。它通过连接后端 API 服务 [meme-generator-rs](https://github.com/MemeCrafters/meme-generator-rs)，为您的聊天机器人带来无穷的乐趣和实用性。
+
+> 本插件基于 [jmt059/astrbot_plugin_mememaker_api](https://github.com/jmt059/astrbot_plugin_mememaker_api) 二次开发，由 [monbed](https://github.com/monbed) 维护。v2.0.0 起全面适配 AstrBot 4.26+ 的入站图片本地化机制，变更明细见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## ✨ 功能特性
 
 - **强大的表情制作**：
   - **关键词触发**：通过发送 `-关键词 + 图片/文字/@某人` 即可生成表情。
-  - **默认文本**：对于“为所欲为”等需要大量文字的表情，不提供文字时会自动使用经典台词(如果有)。
+  - **快捷指令**：支持 meme-generator 定义的正则快捷指令。
+  - **默认文本**：对于"为所欲为"等需要大量文字的表情，不提供文字时会自动使用经典台词(如果有)。
   - **智能交互**：当所需参数不足时，会自动进入等待模式，提示用户补充，并可通过 `-取消` 随时终止。
   - **选项参数**：支持 `-摸 @QQ -c` 这样的参数选项，对生成的图片进行微调。
 
 - **丰富的图片工具**：
-  - 内置多达13种图片处理工具，包括水平/竖直翻转、旋转、缩放、裁剪、灰度、反色、横向/纵向拼接，以及GIF分解、合成、倒放、变速。
+  - 内置多达 13 种图片处理工具，包括水平/竖直翻转、旋转、缩放、裁剪、灰度、反色、横向/纵向拼接，以及 GIF 分解、合成、倒放、变速。
 
 - **完善的信息查询**：
-  - **表情列表**：通过 `-表情列表` 获取图文并茂的可用表情总览。
-  - **表情详情**：通过 `-表情详细 <关键词>` 查看指定表情的详细用法和预览图。
+  - **表情列表**：通过 `-表情列表` 获取图文并茂的可用表情总览（带"新"/"热门"/"已禁用"标签）。
+  - **表情详情**：通过 `-表情详情 <关键词>` 查看指定表情的详细用法和预览图。
   - **表情搜索**：通过 `-表情搜索 <关键词>` 查找表情，支持交互式翻页。
 
-- **高级权限系统**：
-  - **多级权限**：集成了“超管 > 群主 > QQ管理员 > 手动插件管理员 > 普通成员”的多级权限体系。
-  - **后台可配**：可在后台为部分管理指令单独配置所需的权限等级。
-  - **手动授权**：超管可通过 `-群管理员` 指令，将插件的管理权限精准授予普通成员，而无需给予其真正的群管理员身份。
+- **多级权限系统**：
+  - **多级权限**：集成了"超管 > 群主 > 群管理员 > 插件管理员 > 普通成员"的多级权限体系。
+  - **跨平台**：OneBot（aiocqhttp）平台直接查询群成员身份；其他平台通过 AstrBot 统一的群信息接口判定群主/管理员。
+  - **后台可配**：可在后台为每条管理指令单独配置所需的权限等级。
+  - **手动授权**：超管可通过 `-群管理员` 指令，将插件管理权限授予普通成员，而无需给予其真正的群管理员身份。
 
-- **极致的用户体验**：
-  - **消息自动撤回**：可配置的“阅后即焚”功能，机器人在交互式流程中发送的提示消息（如“参数不足...”、“还差...”），会在流程结束后被自动撤回，保持聊天界面整洁。
-  - **2分钟防撤回失败保险**：独特的110秒监视器，确保交互时间过长导致消息无法撤回时，能主动终止会话并清理消息。
-  - **可配置的多图发送策略**：可自定义图片数量阈值，实现“直接发送”、“合并转发”、“打包为.zip文件”三种不同的发送方式。
+- **良好的用户体验**：
+  - **消息自动撤回**：可配置的"阅后即焚"功能，交互流程中的提示消息（如"参数不足..."）会在流程结束后自动撤回（仅 OneBot 平台）。
+  - **可配置的多图发送策略**：可自定义图片数量阈值，实现"直接发送"、"合并转发"、"打包为 .zip 文件"三种发送方式。
 
 - **详细的数据统计**：
-  - 支持通过自然语言查询，如 `-我的本周表情调用统计`，生成精美的统计图表。
+  - 支持通过自然语言查询，如 `-我的本周表情统计`，生成统计图表。
+
+## 📦 环境要求
+
+| 项目 | 要求 |
+| :--- | :--- |
+| AstrBot | **v4.16.0 及以上**（`metadata.yaml` 中已声明，低版本框架会拒绝加载） |
+| Python | 3.12+（随 AstrBot 本体） |
+| 后端服务 | [meme-generator-rs](https://github.com/MemeCrafters/meme-generator-rs) |
+| 推荐平台 | OneBot v11（aiocqhttp，如 NapCat / Lagrange）。其他平台可用基础功能，但头像素材、消息撤回、zip 发送依赖 OneBot 接口 |
 
 ## 🚀 安装
 
-### 方式一：自动部署（推荐）
+### 方式一：插件市场（推荐）
 
-1. **通过 AstrBot 插件市场安装**  
-   在 AstrBot WebUI 后台，进入“插件市场”，搜索 `meme_maker_api`，一键安装即可。  
-   安装完成后，直接进入“插件管理”进行配置。
+在 AstrBot WebUI 的"插件市场"中搜索 `astrbot_plugin_mememaker_api`，一键安装，然后进入"插件管理"进行配置。
 
 ### 方式二：手动部署
 
-1.  **下载插件**: 将本项目文件夹放置于 AstrBot 的 `data/plugins/` 目录下。
+1. 将本仓库克隆或解压到 AstrBot 的 `data/plugins/astrbot_plugin_mememaker_api/` 目录下。
+2. AstrBot 会在加载插件时自动安装 `requirements.txt` 中的依赖（`filetype`、`python-dateutil`）。如需手动安装：
 
-2.  **安装依赖**: 在您的 AstrBot 环境中，安装 `requirements.txt` 中列出的依赖库。
-    ```
-    pip install aiohttp aiosqlite pydantic python-dateutil filetype
-    ```
+   ```
+   pip install filetype python-dateutil
+   ```
 
-## 🌏 部署前置服务 (重要！)
+3. 在 WebUI 中重载插件。
 
-1.  **部署meme-generator**:
-    * **meme-generator 服务**: 本插件是 Meme-API 的前端，您必须先部署 [meme-generator-rs](https://github.com/MemeCrafters/meme-generator-rs/wiki/Docker-%E9%83%A8%E7%BD%B2)，并确保您的服务器可以访问到它的地址。meme-generator(python)版的以后再说
+## 🌏 部署前置服务（重要！）
 
-2.  **配置插件**:
-    * 启动 AstrBot，前往 WebUI -> 插件管理，找到 `meme_maker_api` 插件。
-    * 点击“配置”，填入您的 **Meme-API 地址**。
-    * 如果您希望启用“消息撤回”功能，请**开启
+1. **部署 meme-generator-rs**：本插件是 meme-generator 的前端，您必须先部署 [meme-generator-rs](https://github.com/MemeCrafters/meme-generator-rs/wiki/Docker-%E9%83%A8%E7%BD%B2)（Rust 版）并启动其 Web API 服务，确保 AstrBot 所在机器可以访问到它。
+2. **配置插件**：启动 AstrBot，前往 WebUI -> 插件管理，找到本插件，点击"配置"，填入 **Meme 制作器 API 地址**（默认 `http://127.0.0.1:2233/`）。
+3. 如需"消息撤回"功能，请在配置中开启 `interactive_settings.recall.enabled`。
 
 ## 📖 使用说明
 
-**基础用法**: `-<指令名> [参数]`
+**基础用法**: `-<指令名> [参数]`（前缀可在配置中修改）
 
-**图片来源**:
+> 本插件监听全部消息并自行匹配前缀，因此**不受** AstrBot 全局 `wake_prefix`（默认 `/`）的限制，群聊中无需 @ 机器人。
+
+**图片来源**：
 当指令需要图片时，您可以通过以下几种方式提供：
 - 直接在消息中**发送图片**。
 - **@一位用户**来使用其头像。
@@ -81,17 +92,17 @@
 - **语法**: `-<关键词> [文字1] [文字2]... [@用户/图片] [--选项]`
 - **示例**:
   > `-摸 @小助手 -圆`
-  > (制作一张圆形的“摸”@小助手头像的表情)
+  > (制作一张圆形的"摸"@小助手头像的表情)
 
   > (引用一张图片)
   > `-拍`
-  > (将回复的图片作为素材制作“拍”表情)
-  
+  > (将回复的图片作为素材制作"拍"表情)
+
   > `-举牌 你是谁来着？`
-  > (制作需要一段文字的“举牌”表情)
+  > (制作需要一段文字的"举牌"表情)
 
 #### **使用默认台词**
-对于需要大量文字的表情（如“为所欲为”），如果不提供任何文字，插件会自动使用内置的经典台词。
+对于需要大量文字的表情（如"为所欲为"），如果不提供任何文字，插件会自动使用内置的经典台词。
 - **示例**:
   > `-为所欲为`
 
@@ -101,13 +112,13 @@
   > **你**: `-为所欲为 1 2`
   > **Bot**: `参数不足，请继续发送7段文字。60秒内无操作将自动取消...`
   > **你**: `3 4 5 6 7 8 9`
-  > **Bot**: `参数已集齐，开始制作...` (随后发送图片和撤回提示)
+  > **Bot**: `参数已集齐，开始制作...` (随后发送图片)
 - 在等待过程中，可以随时发送 `-取消` 来终止制作。
 
 #### **随机表情**
 随机选择一个符合您提供参数的表情进行制作。
 - **示例**:
-  > `-随机表情` (随机找一个不需要任何参数的表情)
+  > `-随机表情` (随机找一个只需一段文字的表情，并用默认文字制作)
   > `-随机表情 我要白嫖` (随机找一个需要一段文字的表情)
   > (发送一张图片) `-随机表情` (随机找一个需要一张图片的表情)
 
@@ -117,12 +128,14 @@
 - **获取表情列表**:
   - `-表情列表`
 - **查看表情详情**:
-  - `-表情详情 <关键词>`
+  - `-表情详情 <关键词>`（别名 `-表情详细`）
   - > *示例*: `-表情详情 摸`
 - **搜索表情**:
   - `-表情搜索 <关键词>`
   - > *示例*: `-表情搜索 猫`
-  - (当结果多于一页时，可根据提示发送 `>` 或页码进行翻页)
+  - (当结果多于一页时，可根据提示发送 `<`、`>` 或页码进行翻页)
+- **帮助**:
+  - `-表情帮助`
 
 ---
 ### 🛠️ 图片工具
@@ -160,18 +173,20 @@
 ---
 ### ⚙️ 管理指令 (需要权限)
 
-#### **管理员 / 群主 / 插件管理员 可用**
-- `-刷新表情`: 强制从API重新加载表情列表。
+各指令所需权限可在配置项 `perms` 中调整，下表为默认值。
+
+#### **群主 / 群管理员 / 插件管理员 可用**
 - `-禁用表情 <关键词>`: 在当前群禁用指定表情。
 - `-启用表情 <关键词>`: 在当前群重新启用表情。
-- `-管理列表`: 查看当前群的表情管理规则（禁用/启用列表）。
 
 #### **超管 可用**
+- `-刷新表情`: 强制从 API 重新加载表情列表。
+- `-管理列表`: 查看当前群的表情管理规则（禁用/启用列表）。
 - `-群管理员 <添加/删除/查看> <@用户/QQ号> [群号]`: 管理插件管理员。
 - `-全局禁用表情 <关键词>`: 将表情设为全局白名单模式（默认禁用，需分群启用）。
 - `-全局启用表情 <关键词>`: 将表情恢复为全局黑名单模式（默认启用）。
 
-### 💟 更多指令 (因为暂时没时间写README所以就先到这儿吧)
+> **超管**指 AstrBot 全局配置 `admins_id` 中的管理员。
 
 ## ⚙️ 配置项说明
 
@@ -179,25 +194,25 @@
 
 | 配置项 | 类型 | 说明 | 默认值 |
 | :--- | :--- | :--- | :--- |
-| `meme_generator_base_url` | 文本 | 【重要】Meme制作器API地址，需以`/`结尾 | `http://127.0.0.1:2233/` |
+| `meme_generator_base_url` | 文本 | 【重要】meme-generator-rs API 地址，需以 `/` 结尾 | `http://127.0.0.1:2233/` |
 | `timeout` | 数字 | 网络请求超时（秒） | `20` |
 | `command_prefix` | 文本 | 插件指令专属前缀 | `-` |
 | `bot_display_name` | 文本 | 合并转发中显示的机器人昵称 | `Meme Bot` |
 | `interactive_settings.enabled` | 开关 | 启用交互式等待 | `True` (开启) |
 | `interactive_settings.timeout` | 数字 | 等待用户补充参数的超时时间（秒） | `60` |
-| `interactive_settings.recall.enabled` | 开关 | 启用提示消息自动撤回 | `False` (关闭) |
+| `interactive_settings.recall.enabled` | 开关 | 启用提示消息自动撤回（仅 OneBot） | `False` (关闭) |
 | `interactive_settings.smart_reprompt.enabled` | 开关 | 智能重提示 | `False` (关闭) |
 | `interactive_settings.smart_reprompt.threshold` | 数字 | 触发重提示的无效输入次数 | `2` |
 | `multi_image_options.direct_send_threshold` | 数字 | 直接发送图片数量阈值 | `3` |
 | `multi_image_options.send_forward_msg` | 开关 | 超过阈值时启用合并转发 | `True` (开启) |
-| `multi_image_options.send_as_zip_enabled` | 开关 | 超过阈值时启用zip打包 | `True` (开启) |
-| `multi_image_options.zip_threshold` | 数字 | 触发zip打包的图片数量阈值 | `20` |
-| `multi_image_options.zip_use_base64` | 开关 | 使用Base64方式发送zip包 | `False` (关闭) |
+| `multi_image_options.send_as_zip_enabled` | 开关 | 超过阈值时启用 zip 打包（仅 OneBot 群聊） | `True` (开启) |
+| `multi_image_options.zip_threshold` | 数字 | 触发 zip 打包的图片数量阈值 | `20` |
+| `multi_image_options.zip_use_base64` | 开关 | 使用 Base64 方式发送 zip 包 | `False` (关闭) |
 | `use_sender_when_no_image` | 开关 | 无图时自动使用发送者头像 | `True` (开启) |
 | `fuzzy_match` | 开关 | 启用表情关键词模糊匹配 | `True` (开启) |
-| `label_settings.label_new_days` | 数字 | “新”表情标签显示天数 | `7` |
-| `label_settings.label_hot_days` | 数字 | “热门”表情统计周期（天） | `30` |
-| `label_settings.label_hot_threshold` | 数字 | “热门”表情使用次数阈值 | `20` |
+| `label_settings.label_new_days` | 数字 | "新"表情标签显示天数 | `7` |
+| `label_settings.label_hot_days` | 数字 | "热门"表情统计周期（天） | `30` |
+| `label_settings.label_hot_threshold` | 数字 | "热门"表情使用次数阈值 | `20` |
 | `perms.handle_refresh_memes` | 下拉 | 刷新表情 指令权限 | `超管` |
 | `perms.handle_disable_meme` | 下拉 | 禁用表情 指令权限 | `管理员` |
 | `perms.handle_enable_meme` | 下拉 | 启用表情 指令权限 | `管理员` |
@@ -208,20 +223,35 @@
 
 > 更多详细说明请参考插件目录下的 `_conf_schema.json` 文件。
 
+## 🗂️ 数据存储
+
+- 数据库（调用记录、插件管理员、表情启停规则）位于 `data/plugin_data/astrbot_plugin_mememaker_api/usage_stats.db`。
+- 从旧版（作者 jmt059 时期）升级时，原 `data/plugin_data/meme_maker_api/usage_stats.db` 会在首次启动时自动迁移到新目录。
+- 在 WebUI 中卸载插件并勾选"删除数据"会一并清理该目录。
+
 ## 常见问题（FAQ）
 
 - **Q: 插件无法连接 meme-generator 服务怎么办？**
-  - 请检查 meme-generator 服务是否已启动，并确保 `meme_generator_base_url` 配置正确可访问。
-- **Q: 图片生成失败，提示“参数不足”？**
+  - 请检查 meme-generator-rs 服务是否已启动，并确保 `meme_generator_base_url` 配置正确可访问。可发送 `-刷新表情`（超管）重试加载。
+- **Q: 升级 AstrBot 到 4.26 以后，发图片/引用图片都提示图片数量不足？**
+  - 这是旧版插件（v1.x）的已知问题：AstrBot 4.26.0 起会把入站图片转存到本地并改写 `Image.url`，旧代码拿 url 直接下载会失败。请升级到本插件 v2.0.0 及以上。
+- **Q: 图片生成失败，提示"参数不足"？**
   - 请根据提示补充所需的图片或文字参数，或使用 `-取消` 终止当前操作。
+- **Q: 在 Telegram / Discord 等非 QQ 平台能用吗？**
+  - 可以制作表情和使用图片工具，但 @用户头像、发送者头像补图、消息撤回、zip 打包发送依赖 OneBot 接口，在其他平台不可用；合并转发在不支持的平台会自动退化为逐张发送。
 - **Q: 如何查看详细日志？**
-  - 请在 AstrBot 的控制台查找 `meme_maker_api` 相关日志输出。
+  - 在 AstrBot WebUI 的插件配置弹窗中可单独调整本插件的日志等级；控制台中查找 `astrbot_plugin_mememaker_api` 标签的日志输出。
 
 ## 致谢
 
+* 本插件基于 [jmt059/astrbot_plugin_mememaker_api](https://github.com/jmt059/astrbot_plugin_mememaker_api) 二次开发，感谢原作者 jmt059 的工作。
 * 本插件基于强大且易用的 [AstrBot](https://docs.astrbot.app/) 框架开发，感谢 AstrBot 团队为开源社区带来的高效机器人平台。
 * 本插件的功能设计，深度参考了优秀的 [nonebot-plugin-memes-api](https://github.com/MemeCrafters/nonebot-plugin-memes-api) 项目。
 * 权限系统的设计，学习并改造了 [astrbot_plugin_QQAdmin](https://github.com/Zhalslar/astrbot_plugin_QQAdmin) 的实现。
-* 核心依赖于 [meme-generator](https://github.com/MemeCrafters/meme-generator) 服务。
+* 核心依赖于 [meme-generator-rs](https://github.com/MemeCrafters/meme-generator-rs) 服务。
 
 向以上所有优秀的开源项目致敬！
+
+## 许可证
+
+本项目基于 [AGPL-3.0](LICENSE) 协议开源，与上游保持一致。

@@ -1,24 +1,33 @@
 import re
 import io
+import os
 import time
 import shlex
 import base64
 import random
 import asyncio
+import binascii
 import zipfile
 import filetype
 import tempfile
-from typing import Dict, Any, List, Optional, Union, AsyncGenerator
+from typing import Dict, List, Optional, Tuple, Union, AsyncGenerator
 from datetime import datetime
 
 from argparse import ArgumentError
 import astrbot.api.message_components as Comp
 from astrbot.api.event import AstrMessageEvent, MessageChain, MessageEventResult
 from astrbot.api import logger
+# SessionFilter 尚未从 astrbot.api.util 导出（仅导出 session_waiter / SessionController），只能从 core 取
 from astrbot.core.utils.session_waiter import SessionFilter
 
 from ..models import MemeInfo, MemeParams
 from ..exceptions import ArgParseError, APIError, NoExitArgumentParser
+
+# 管道内预先提取的图片会挂在事件的 extra 上，供后台会话工人直接使用（见 main.py universal_handler）
+PREFETCHED_IMAGES_EXTRA_KEY = "mememaker_prefetched_images"
+
+# 框架已实现 Node/Nodes（合并转发）组件发送的平台适配器（源码核实：aiocqhttp、satori）
+FORWARD_CAPABLE_PLATFORMS = {"aiocqhttp", "satori"}
 
 # --- 【核心新增】定义用户隔离的会话过滤器 ---
 class UserInGroupSessionFilter(SessionFilter):
@@ -89,21 +98,18 @@ class GenerationHandlers:
 
         elif self.send_forward_msg:
             yield event.plain_result(f"处理完成，生成 {len(image_list)} 张图片，将以合并转发形式发送：")
-            if event.get_platform_name() == "aiocqhttp" and hasattr(event, "bot"):
-                bot_id = event.get_self_id()
-                bot_name = self.bot_name
-                messages = [{"type": "node", "data": {"name": bot_name, "uin": bot_id, "content": [{"type": "image", "data": {"file": f"base64://{base64.b64encode(img_bytes).decode()}"}}]}} for img_bytes in image_list]
-                try:
-                    if group_id := event.get_group_id():
-                        await event.bot.send_group_forward_msg(group_id=int(group_id), messages=messages)
-                    else:
-                        yield event.plain_result("私聊不支持发送合并转发，将逐条发送...")
-                        for img_bytes in image_list:
-                            yield event.chain_result([Comp.Image.fromBytes(img_bytes)])
-                            await asyncio.sleep(0.5)
-                except Exception as e:
-                    logger.error(f"发送合并转发消息失败: {e}", exc_info=True)
-                    yield event.plain_result("发送合并转发消息失败，请检查后台日志。")
+            if event.get_platform_name() in FORWARD_CAPABLE_PLATFORMS:
+                # 交给框架的 Node/Nodes 组件：aiocqhttp 上会自动走 send_group_forward_msg /
+                # send_private_forward_msg（私聊也能合并转发），不再手写 OneBot 原生调用。
+                nodes = [
+                    Comp.Node(
+                        content=[Comp.Image.fromBytes(img_bytes)],
+                        uin=str(event.get_self_id()),
+                        name=self.bot_name,
+                    )
+                    for img_bytes in image_list
+                ]
+                yield event.chain_result([Comp.Nodes(nodes)])
             else:
                 yield event.plain_result("当前平台不支持发送合并转发，将逐条发送...")
                 for img_bytes in image_list:
@@ -119,7 +125,7 @@ class GenerationHandlers:
 
 
     async def _send_and_record(self, event: AstrMessageEvent, text: str):
-        """ (已改造) 主动发送文本提示，并根据配置决定是否记录其ID """
+        """主动发送文本提示，并根据配置决定是否记录其ID（撤回功能依赖 OneBot 原生 API 返回的 message_id）"""
         session_id = UserInGroupSessionFilter().filter(event)
         try:
             # 使用 self.context.send_message 主动发送消息
@@ -153,10 +159,10 @@ class GenerationHandlers:
         if session_id in self.recall_message_ids:
             ids_to_recall = self.recall_message_ids.pop(session_id, [])
             if not ids_to_recall: return
-            
+
             logger.info(f"检测到会话结束，准备撤回 {len(ids_to_recall)} 条消息...")
             for msg_id in ids_to_recall:
-                asyncio.create_task(self._recall_single_msg(event, msg_id))
+                self._create_background_task(self._recall_single_msg(event, msg_id))
 
     async def _recall_single_msg(self, event: AstrMessageEvent, msg_id: str):
         """辅助函数3：具体执行单条消息的撤回操作"""
@@ -170,7 +176,7 @@ class GenerationHandlers:
             logger.warning(f"撤回消息 {msg_id} 失败: {e}")
 
     async def _send_results_actively(self, event: AstrMessageEvent, result_obj: Union[bytes, List[bytes]]):
-        """ (已简化) 主动发送器，用于后台工人 """
+        """主动发送器，用于后台工人（不在 handler 生成器上下文中，无法 yield）"""
         async for res in self._prepare_send_results(event, result_obj):
             # 将 MessageEventResult 对象转换为 MessageChain 并主动发送
             await self.context.send_message(event.unified_msg_origin, MessageChain(res.chain))
@@ -255,6 +261,9 @@ class GenerationHandlers:
                     needs_text = len(session_state["texts"]) < p.min_texts
                     needs_image = len(session_state["images"]) < p.min_images
                     provided_text = next_event.get_message_str().strip()
+                    # main.py 已在管道内预取图片（AstrBot 4.26.0~4.28.0 会在事件结束时删除
+                    # 本地化后的临时图片文件，后台任务此时再去读文件会撞上清理），
+                    # _get_images_from_message 会优先返回预取结果。
                     provided_data = await self._get_images_from_message(next_event)
                     provided_images = [item[0] for item in provided_data]
                     provided_names = [item[1] for item in provided_data]
@@ -302,21 +311,28 @@ class GenerationHandlers:
             texts = [t.format(**match_dict) for t in shortcut.get("texts", [])]
             options = {k: v.format(**match_dict) if isinstance(v, str) else v for k, v in shortcut.get("options", {}).items()}
             names = [n.format(**match_dict) for n in shortcut.get("names", [])]
-            event.set_extra("shortcut_names", names)
-            
-            # 【核心修改】直接调用（await）新的“启动器”，而不是迭代
-            await self.meme_generate_handler(event, meme, trailing_text, initial_options=options, initial_texts=texts)
+
+            # 图片名称直接作为参数传递，不再借道 event extra（也不再 clear_extra()：那会连框架写入的附加信息一起清掉）
+            await self.meme_generate_handler(
+                event, meme, trailing_text,
+                initial_options=options, initial_texts=texts, shortcut_names=names,
+            )
 
         except Exception as e:
             logger.error(f"处理快捷指令失败: {e}", exc_info=True)
-        finally:
-            # 在后台任务中，不再需要手动停止事件
-            event.clear_extra()
 
-    async def meme_generate_handler(self, event: AstrMessageEvent, meme_info: MemeInfo, text: str, initial_options: Dict = {}, initial_texts: List[str] = []):
+    async def meme_generate_handler(
+        self,
+        event: AstrMessageEvent,
+        meme_info: MemeInfo,
+        text: str,
+        initial_options: Optional[Dict] = None,
+        initial_texts: Optional[List[str]] = None,
+        shortcut_names: Optional[List[str]] = None,
+    ):
         """
-        现在只作为一个快速响应的“启动器”。
-        它的职责是：检查状态锁 -> 创建会话状态 -> 启动后台工人 -> 立刻返回。
+        快速响应的“启动器”：检查状态锁 -> 在管道内提取图片并构建会话状态 -> 启动后台工人 -> 返回。
+        图片提取必须在这里（消息管道内）完成，不能推到后台工人里，见 _read_image_bytes 的说明。
         """
         session_id = UserInGroupSessionFilter().filter(event)
 
@@ -326,53 +342,93 @@ class GenerationHandlers:
             return
 
         try:
-            # 初始化会话状态
-            shortcut_texts = initial_texts
-            shortcut_options = initial_options
-            parsed_texts, initial_images, image_names, parsed_options = await self.build_meme_payload(event, meme_info, text)
+            # 初始化会话状态（注意：不能用可变默认参数，否则 options 会在多次调用间串扰）
+            shortcut_texts = list(initial_texts or [])
+            final_options = dict(initial_options or {})
+            parsed_texts, initial_images, image_names, parsed_options = await self.build_meme_payload(
+                event, meme_info, text, shortcut_names=shortcut_names or []
+            )
             final_texts = shortcut_texts + parsed_texts
-            final_options = shortcut_options
             final_options.update(parsed_options)
             p = meme_info.params
             if len(final_texts) == 0 and p.default_texts:
-                final_texts = p.default_texts
+                final_texts = list(p.default_texts)
 
             session_state = {
                 "texts": final_texts, "images": initial_images, "image_names": image_names, "options": final_options,
                 "params": p, "invalid_input_count": 0, "status": "waiting_for_input"
             }
             self.active_sessions[session_id] = session_state
-            
-            # 创建并启动独立的后台工人任务，然后本函数就结束了
-            asyncio.create_task(self._session_worker(event, session_id, meme_info))
-        
+
+            # 创建并启动独立的后台工人任务（由插件统一登记，terminate 时会取消），然后本函数就结束了
+            self._create_background_task(self._session_worker(event, session_id, meme_info))
+
         except Exception as e:
             logger.error(f"启动会话 '{meme_info.key}' 失败: {e}", exc_info=True)
             # 如果启动失败，也需要清理可能已创建的会话
             self.active_sessions.pop(session_id, None)
             await self._send_and_record(event, "开启表情制作任务失败了...")
 
-    # --- 以下是其他辅助函数，保持不变 ---
+    # --- 以下是其他辅助函数 ---
 
-    async def _get_images_from_message(self, event: AstrMessageEvent) -> List[tuple]:
-        """从消息中提取图片数据和对应的用户名。返回 List[(bytes, str)] 的元组列表。"""
-        image_list: List[tuple] = []
+    @staticmethod
+    def _describe_image_ref(seg: Comp.Image) -> str:
+        """日志用：给出图片引用的简短描述（base64 只截前几十个字符）。"""
+        ref = getattr(seg, "url", "") or getattr(seg, "file", "") or getattr(seg, "path", "") or ""
+        ref = str(ref)
+        return ref if len(ref) <= 80 else ref[:77] + "..."
+
+    async def _read_image_bytes(self, seg: Comp.Image) -> Optional[bytes]:
+        """通过框架统一入口读取一个 Image 消息段的原始字节。
+
+        AstrBot ≥ 4.26.0 会在 PreProcess 阶段把入站图片（包括引用消息 Reply.chain 里的图片）
+        下载到本地，并把 url / file / path 一并改写成本地路径——`Image.url` 不再是平台直链，
+        自己拿 url 去 HTTP 下载必然失败。`convert_to_base64()` 底层走 MediaResolver，
+        对本地路径 / file:// / http(s) / base64:// / data: 统一处理，旧版本（url 仍是直链）同样适用。
+        返回的是不带前缀的裸 base64，这里解码成 bytes。
+        """
+        try:
+            b64 = await seg.convert_to_base64()
+        except Exception as e:
+            logger.warning(f"框架读取图片失败（{self._describe_image_ref(seg)}）: {e}")
+            b64 = None
+
+        if b64:
+            try:
+                return base64.b64decode(b64)
+            except (binascii.Error, ValueError) as e:
+                logger.warning(f"图片 base64 解码失败（{self._describe_image_ref(seg)}）: {e}")
+
+        # 兜底：极旧版本 url 仍为公网直链时，用插件自己的下载器再试一次
+        url = getattr(seg, "url", "") or getattr(seg, "file", "") or ""
+        if isinstance(url, str) and url.startswith(("http://", "https://")):
+            return await self.api_client._download_image(url)
+        return None
+
+    async def _get_images_from_message(self, event: AstrMessageEvent) -> List[Tuple[bytes, str]]:
+        """从消息中提取图片数据和对应的用户名。返回 List[(bytes, str)] 的元组列表。
+
+        来源顺序：引用消息里的图片 -> 正文中的图片 -> @用户的头像。
+        若 main.py 已在管道内预取过（见 PREFETCHED_IMAGES_EXTRA_KEY），直接返回预取结果的副本。
+        """
+        prefetched = event.get_extra(PREFETCHED_IMAGES_EXTRA_KEY)
+        if prefetched is not None:
+            return list(prefetched)
+
+        image_list: List[Tuple[bytes, str]] = []
         try:
             sender_name = event.get_sender_name() or str(event.get_sender_id())
         except Exception:
             sender_name = str(event.get_sender_id())
+
         async def _process(seg):
             if isinstance(seg, Comp.Image):
-                img_bytes: Optional[bytes] = None
-                if hasattr(seg, "file") and seg.file:
-                    content = seg.file
-                    if isinstance(content, str) and content.startswith("base64://"): img_bytes = base64.b64decode(content[len("base64://"):])
-                    elif isinstance(content, bytes): img_bytes = content
-                if not img_bytes and hasattr(seg, "url") and seg.url: img_bytes = await self.api_client._download_image(seg.url)
-                if img_bytes: image_list.append((img_bytes, sender_name))
+                if img_bytes := await self._read_image_bytes(seg):
+                    image_list.append((img_bytes, sender_name))
             elif isinstance(seg, Comp.At) and seg.qq:
                 at_name = getattr(seg, 'name', None) or str(seg.qq)
                 if b := await self._get_avatar(str(seg.qq)): image_list.append((b, at_name))
+
         msgs = event.get_messages()
         if reply := next((s for s in msgs if isinstance(s, Comp.Reply)), None):
             if getattr(reply, 'chain', None):
@@ -380,11 +436,13 @@ class GenerationHandlers:
         for s in msgs: await _process(s)
         return image_list
 
-    async def build_meme_payload(self, event: AstrMessageEvent, meme_info: MemeInfo, text: str) -> (List[str], List[bytes], List[str], Dict):
+    async def build_meme_payload(
+        self, event: AstrMessageEvent, meme_info: MemeInfo, text: str, shortcut_names: Optional[List[str]] = None
+    ) -> Tuple[List[str], List[bytes], List[str], Dict]:
         image_bytes_list: List[bytes] = []
         image_names_list: List[str] = []
-        shortcut_names = event.get_extra("shortcut_names") or []
-        
+        shortcut_names = shortcut_names or []
+
         initial_images = await self._get_images_from_message(event)
         for img_bytes, img_name in initial_images:
             image_bytes_list.append(img_bytes)
@@ -448,10 +506,10 @@ class GenerationHandlers:
     async def _get_avatar(self, user_id: str) -> Optional[bytes]:
         if not user_id.isdigit():
             return None
-        return await self.api_client._download_image(f"http://q4.qlogo.cn/g?b=qq&nk={user_id}&s=640")
+        return await self.api_client._download_image(f"https://q4.qlogo.cn/g?b=qq&nk={user_id}&s=640")
         
     async def _send_results(self, event: AstrMessageEvent, result_obj: Union[bytes, List[bytes]]):
-        """ (已简化) yield-based 发送器，用于图片工具 """
+        """yield-based 发送器，用于图片工具 / 统计等在管道内执行的 handler"""
         async for res in self._prepare_send_results(event, result_obj):
             yield res
     

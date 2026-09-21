@@ -65,7 +65,8 @@ class APIClient:
 
     async def get_meme_infos(self) -> List[MemeInfo]:
         data = await self._request("GET", "meme/infos")
-        return [MemeInfo.parse_obj(i) for i in data]
+        # pydantic v2 API（AstrBot 本体依赖 pydantic>=2），parse_obj 已弃用
+        return [MemeInfo.model_validate(i) for i in data]
 
     async def upload_image(self, image_bytes: bytes) -> str:
         payload = {"type": "data", "data": base64.b64encode(image_bytes).decode()}

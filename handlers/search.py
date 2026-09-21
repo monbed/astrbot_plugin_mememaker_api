@@ -1,8 +1,5 @@
-from typing import List
-
 from astrbot.api.event import AstrMessageEvent
-import astrbot.api.message_components as Comp
-from astrbot.core.utils.session_waiter import session_waiter, SessionController
+from astrbot.api.util import session_waiter, SessionController
 from astrbot.api import logger
 
 class SearchHandlers:

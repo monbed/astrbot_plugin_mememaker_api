@@ -1,10 +1,6 @@
-from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional
-
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api import logger
 import astrbot.api.message_components as Comp
-from astrbot.core.utils.session_waiter import session_waiter, SessionController
 
 # 依赖我们自己创建的模块
 from ..models import MemeOption

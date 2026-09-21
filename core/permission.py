@@ -2,12 +2,10 @@ from functools import wraps
 import inspect
 from typing import Awaitable, Callable, Any, AsyncGenerator, Dict, List, Optional, Union, cast
 from enum import IntEnum
-from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
-    AiocqhttpMessageEvent,
-)
-from astrbot import logger
-# 注意: 这个文件依赖 core/utils.py 中的 get_ats, 请确保它存在
-from .utils import get_ats 
+
+from astrbot.api import logger
+from astrbot.api.event import AstrMessageEvent
+
 
 class PermLevel(IntEnum):
     """定义用户的权限等级。数字越小，权限越高。"""
@@ -76,44 +74,75 @@ class PermissionManager:
             )
         return cls._instance
 
+    async def _get_native_role(
+        self, event: AstrMessageEvent, group_id: str, user_id: str
+    ) -> Optional[str]:
+        """查询用户在群内的原生身份，返回 "owner" / "admin" / "member" / None（查询失败）。
+
+        - aiocqhttp（OneBot）：直接调 get_group_member_info，只查一个人，开销最小；
+        - 其他平台：走框架统一的 event.get_group()，从 Group.group_owner / group_admins 判断。
+        """
+        bot = getattr(event, "bot", None)
+        if event.get_platform_name() == "aiocqhttp" and bot is not None:
+            try:
+                info = await bot.get_group_member_info(
+                    group_id=int(group_id), user_id=int(user_id), no_cache=True
+                )
+                return (info or {}).get("role", "member")
+            except Exception:
+                logger.warning(f"无法获取用户 {user_id} 在群 {group_id} 的原生权限信息。")
+                return None
+
+        try:
+            group = await event.get_group(group_id=group_id)
+        except Exception as e:
+            logger.warning(f"通过框架获取群 {group_id} 信息失败: {e}")
+            return None
+        if not group:
+            return None
+        if group.group_owner and str(group.group_owner) == user_id:
+            return "owner"
+        if group.group_admins and user_id in {str(a) for a in group.group_admins}:
+            return "admin"
+        return "member"
+
     async def get_perm_level(
-        self, event: AiocqhttpMessageEvent, user_id: str | int
+        self, event: AstrMessageEvent, user_id: str | int
     ) -> PermLevel:
         user_id = str(user_id)
-        group_id = event.get_group_id()
-        if not group_id or not user_id:
-            return PermLevel.MEMBER # 私聊或无效用户视为普通成员
+        if not user_id:
+            return PermLevel.MEMBER
 
-        # 1. 检查是否为超级用户
+        # 1. 超级用户：插件配置的 admins_id 列表，或框架已判定的 AstrBot 管理员（event.role == "admin"）
+        #    先于群判断，这样超管在私聊里也能使用全局管理指令。
         if user_id in self.superusers:
             return PermLevel.SUPERUSER
+        if user_id == str(event.get_sender_id()) and event.is_admin():
+            return PermLevel.SUPERUSER
 
-        # 2. 检查QQ原生权限（群主/管理员）
-        try:
-            info = await event.bot.get_group_member_info(
-                group_id=int(group_id), user_id=int(user_id), no_cache=True
-            )
-            role = info.get("role", "unknown")
-            if role == "owner":
-                return PermLevel.OWNER
-            if role == "admin":
-                return PermLevel.ADMIN
-        except Exception:
-            logger.warning(f"无法获取用户 {user_id} 在群 {group_id} 的原生权限信息。")
-            pass
+        group_id = event.get_group_id()
+        if not group_id:
+            return PermLevel.MEMBER # 私聊视为普通成员
+
+        # 2. 检查平台原生权限（群主/管理员）
+        role = await self._get_native_role(event, group_id, user_id)
+        if role == "owner":
+            return PermLevel.OWNER
+        if role == "admin":
+            return PermLevel.ADMIN
 
         # 3. 检查是否为插件数据库中手动设置的管理员
         if self.recorder and await self.recorder.is_plugin_group_admin(
             group_id, user_id
         ):
-            return PermLevel.ADMIN  # 插件管理员等同于QQ管理员
+            return PermLevel.ADMIN  # 插件管理员等同于群管理员
 
         # 4. 如果以上都不是，则为普通成员
         return PermLevel.MEMBER
 
-    # 简化：perm_block 现在只检查用户权限，不再检查机器人自身或@对象
+    # perm_block 只检查用户权限，不检查机器人自身或@对象
     async def perm_block(
-        self, event: AiocqhttpMessageEvent, perm_key: str
+        self, event: AstrMessageEvent, perm_key: str
     ) -> str | None:
         user_level = await self.get_perm_level(event, user_id=event.get_sender_id())
         required_level = self.perms.get(perm_key)
@@ -127,7 +156,6 @@ class PermissionManager:
         return None
 
 
-# 简化：装饰器不再需要 bot_perm 和 check_at 参数
 def perm_required(perm_key: str | None = None):
     """权限检查装饰器。"""
     def decorator(
@@ -137,7 +165,7 @@ def perm_required(perm_key: str | None = None):
         @wraps(func)
         async def wrapper(
             plugin_instance: Any,
-            event: AiocqhttpMessageEvent,
+            event: AstrMessageEvent,
             *args: Any,
             **kwargs: Any,
         ) -> AsyncGenerator[Any, Any]:
