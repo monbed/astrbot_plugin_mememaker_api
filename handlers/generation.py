@@ -39,9 +39,6 @@ PREFETCHED_IMAGES_EXTRA_KEY = "mememaker_prefetched_images"
 # 框架已实现 Node/Nodes（合并转发）组件发送的平台适配器（源码核实：aiocqhttp、satori）
 FORWARD_CAPABLE_PLATFORMS = {"aiocqhttp", "satori"}
 
-# QQ 官方单条消息最多允许 5 次被动回复；超过 4 张图且开启压缩包发送时自动打包，避免触发被动回复次数上限
-QQ_OFFICIAL_MAX_DIRECT_IMAGES = 4
-
 # --- 【核心新增】定义用户隔离的会话过滤器 ---
 class UserInGroupSessionFilter(SessionFilter):
     """
@@ -186,32 +183,6 @@ class GenerationHandlers:
                     yield res
                 return
 
-            if is_qq_official(event):
-                # QQ 官方不支持合并转发，且单条消息最多允许 5 次被动回复：
-                # 群聊/C2C 超过 4 张且启用了压缩包发送时直接打包，省回复配额且体验最好；
-                # 其余情况将说明附在首张图里逐张发送，避免额外消耗一条纯文本回复。
-                if (
-                    not is_qq_official_guild(event)
-                    and self.send_as_zip_enabled
-                    and len(image_list) > QQ_OFFICIAL_MAX_DIRECT_IMAGES
-                ):
-                    caption = f"处理完成，共生成 {len(image_list)} 张图片，已打包为压缩包（ZIP）发送："
-                    async for res in self._send_zip_archive(event, image_list, caption, temp_files):
-                        yield res
-                    return
-
-                first_img = self._build_image_component(event, image_list[0], temp_files)
-                yield event.chain_result([
-                    Comp.Plain(f"处理完成，共生成 {len(image_list)} 张图片："),
-                    first_img,
-                ])
-                for img_bytes in image_list[1:]:
-                    await asyncio.sleep(0.5)
-                    yield event.chain_result([
-                        self._build_image_component(event, img_bytes, temp_files)
-                    ])
-                return
-
             if self.send_forward_msg:
                 if event.get_platform_name() in FORWARD_CAPABLE_PLATFORMS:
                     yield event.plain_result(f"处理完成，生成 {len(image_list)} 张图片，将以合并转发形式发送：")
@@ -227,18 +198,29 @@ class GenerationHandlers:
                     ]
                     yield event.chain_result([Comp.Nodes(nodes)])
                 else:
-                    yield event.plain_result(f"处理完成，共生成 {len(image_list)} 张图片（当前平台不支持合并转发，将逐条发送）：")
-                    for img_bytes in image_list:
-                        yield event.chain_result([Comp.Image.fromBytes(img_bytes)])
+                    # 不支持合并转发的平台（含 QQ 官方）：将说明附在首张图中逐条发送，避免多占一条回复
+                    first_img = self._build_image_component(event, image_list[0], temp_files)
+                    yield event.chain_result([
+                        Comp.Plain(f"处理完成，共生成 {len(image_list)} 张图片（当前平台不支持合并转发，将逐条发送）："),
+                        first_img,
+                    ])
+                    for img_bytes in image_list[1:]:
                         await asyncio.sleep(0.5)
+                        yield event.chain_result([
+                            self._build_image_component(event, img_bytes, temp_files)
+                        ])
                 return
 
-            yield event.plain_result(f"处理完成，共生成 {len(image_list)} 张图片：")
-            for img_bytes in image_list:
+            first_img = self._build_image_component(event, image_list[0], temp_files)
+            yield event.chain_result([
+                Comp.Plain(f"处理完成，共生成 {len(image_list)} 张图片："),
+                first_img,
+            ])
+            for img_bytes in image_list[1:]:
+                await asyncio.sleep(0.5)
                 yield event.chain_result([
                     self._build_image_component(event, img_bytes, temp_files)
                 ])
-                await asyncio.sleep(0.5)
         finally:
             self._cleanup_temp_files(temp_files)
 

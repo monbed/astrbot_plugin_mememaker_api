@@ -170,7 +170,7 @@
         "type": "bool",
         "description": "启用压缩包发送",
         "default": true,
-        "hint": "当图片数量超过阈值时打包成 ZIP 文件发送（支持 aiocqhttp 群聊、QQ 官方群聊与私聊；QQ 官方超过 4 张图时会自动打包以避免超出被动回复次数上限）"
+        "hint": "当图片数量超过下方设定的压缩包阈值时打包成 ZIP 文件发送（支持 aiocqhttp 群聊、QQ 官方群聊与私聊；QQ 官方单条消息最多 5 次被动回复，可按需自行调低压缩包阈值）"
       },
       "zip_threshold": {
         "type": "int",

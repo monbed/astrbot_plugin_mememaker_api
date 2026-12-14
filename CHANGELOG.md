@@ -2,6 +2,13 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.2.2] - 2026-12-15
+
+### 修复与改进
+
+- 移除 QQ 官方多图发送中写死的 4 张自动打包阈值，完全遵循用户配置项 `multi_image_options.send_as_zip_enabled` 与 `zip_threshold`。
+- 修复不支持合并转发的平台回退为逐条发送时，QQ 官方频道分支未通过 `_build_image_component` 构造本地图片路径的问题。
+
 ## [2.2.1] - 2026-12-15
 
 修复第三方 Rust 动态库跨 `rustc` 版本加载引发段错误崩溃的问题，并将本地模式数据目录默认切换至 AstrBot 插件数据目录。

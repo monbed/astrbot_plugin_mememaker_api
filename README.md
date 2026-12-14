@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.12+-blue.svg)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.16+-green.svg)
-![Version](https://img.shields.io/badge/plugin--version-2.2.1-blue)
+![Version](https://img.shields.io/badge/plugin--version-2.2.2-blue)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-orange)
 
 这是一款为 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 设计的功能强大、高度模块化的表情包制作与图片处理插件，基于 [meme-generator-rs](https://github.com/MemeCrafters/meme-generator-rs)（Rust 版）。**默认支持本地内置本体一键自动安装（无需单独部署 Docker/服务端）**，同时完整保留远程 HTTP API 模式，并内置**第三方表情包仓库自动下载与更新管理**。
@@ -110,7 +110,7 @@
 > - 如希望与 QQ 官方斜杠指令菜单配合使用，可将配置项 `command_prefix` 改为 `/`（交互取消指令同步变为 `/取消`）。
 > - 全部后台制作与交互回复均走被动回复（`event.send()`），不消耗每月主动消息推送额度，并自动刷新最新消息的 `msg_id`。
 > - 自动支持读取 QQ 官方发送者头像与 `@用户` 头像（按 `sender_avatar` → 原始事件 `avatar` → C2C `get_user_info` → 官方 OpenID 头像接口顺序获取）。
-> - 群聊与私聊多图超过 4 张且开启压缩包发送时，会自动通过 `Comp.File` 打包为 ZIP 发送，避免触碰单条消息 5 次被动回复上限；频道图片自动以本地临时文件发送并及时清理。
+> - 群聊与私聊支持通过 `Comp.File` 发送多图 ZIP 压缩包（完全遵循配置的 `send_as_zip_enabled` 与 `zip_threshold`；因 QQ 官方单条消息最多允许 5 次被动回复，建议按需调低 `zip_threshold`）；频道图片自动以本地临时文件发送并及时清理。
 > - QQ 官方群接口不返回原生群主/管理员身份，超管可使用 `-群管理员 添加 @某人` 或 `-群管理员 添加 <member_openid>` 授权群内插件管理员（频道场景自动识别频道主）。
 > - 消息自动撤回（`recall`）与合并转发（`Nodes`）因 QQ 官方平台能力限制自动降级，不影响其他功能。
 
