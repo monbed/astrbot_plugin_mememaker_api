@@ -10,6 +10,7 @@ class HelpHandlers:
     """一个 Mixin 类，包含表情帮助和表情列表相关的指令处理器"""
 
     async def handle_meme_list(self, event: AstrMessageEvent, _=None):
+        temp_files: list[str] = []
         try:
             logger.info("开始生成动态表情包列表图...")
             yield event.plain_result("正在生成动态列表，请稍候...")
@@ -27,7 +28,10 @@ class HelpHandlers:
 
             for meme in self.meme_manager.meme_infos.values():
                 try:
-                    is_new = (now_utc - meme.date_created) < new_timedelta
+                    created = meme.date_created
+                    if created.tzinfo is None:
+                        created = created.replace(tzinfo=timezone.utc)
+                    is_new = (now_utc - created) < new_timedelta
                 except (ValueError, TypeError):
                     is_new = False
                 
@@ -42,13 +46,14 @@ class HelpHandlers:
             # --- 优化结束 ---
 
             # 构建并发送复合消息
-            A_text = "触发：“-关键词 [文] [@人] [--选项]”\n"
-            B_text = "-表情详情 <关键词> | -表情搜索 <关键词>\n"
+            p = self.prefix
+            A_text = f"触发：“{p}关键词 [文] [@人] [--选项]”\n"
+            B_text = f"{p}表情详情 <关键词> | {p}表情搜索 <关键词>\n"
             full_text = A_text + B_text
             
             message_chain = [
                 Comp.Plain(full_text),
-                Comp.Image.fromBytes(image_data)
+                self._build_image_component(event, image_data, temp_files),
             ]
 
             yield event.chain_result(message_chain)
@@ -57,6 +62,7 @@ class HelpHandlers:
             logger.error(f"生成动态表情列表图失败: {e}", exc_info=True)
             yield event.plain_result("生成列表图失败了，呜呜...")
         finally:
+            self._cleanup_temp_files(temp_files)
             event.stop_event()
 
     async def handle_meme_help(self, event: AstrMessageEvent, _=None):
@@ -79,7 +85,11 @@ class HelpHandlers:
             f"\n【全局管理】(超管可用)\n"
             f"{p}刷新表情: 重新加载配置数据\n"
             f"{p}全局禁用表情 <词>: 全局禁用\n"
-            f"{p}全局启用表情 <词>: 全局启用"
+            f"{p}全局启用表情 <词>: 全局启用\n"
+            f"{p}表情库列表: 查看本体模式与第三方表情库\n"
+            f"{p}添加表情库 <仓库>: 安装第三方表情库\n"
+            f"{p}更新表情库: 检测并更新第三方表情库\n"
+            f"{p}删除表情库 <仓库>: 卸载第三方表情库"
         )
         yield event.plain_result(help_text)
         event.stop_event()

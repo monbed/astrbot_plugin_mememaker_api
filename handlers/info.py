@@ -42,9 +42,10 @@ class InfoHandlers:
         return text
 
     async def handle_meme_info(self, event: AstrMessageEvent, keyword: str):
+        temp_files: list[str] = []
         try:
             if not keyword:
-                yield event.plain_result("请提供关键词，如：-表情详情 摸")
+                yield event.plain_result(f"请提供关键词，如：{self.prefix}表情详情 摸")
                 return
 
             meme_info = self.meme_manager.find_meme_by_keyword(keyword)
@@ -77,7 +78,7 @@ class InfoHandlers:
             # 1. 构建包含详情文字和预览图的消息链
             message_chain = [
                 Comp.Plain(info_text + "\n\n--- 表情预览 ---"),
-                Comp.Image.fromBytes(preview_img)
+                self._build_image_component(event, preview_img, temp_files),
             ]
 
             # 2. 一次性发送完整的图文消息
@@ -87,4 +88,5 @@ class InfoHandlers:
             logger.error(f"获取表情详情失败: {e}", exc_info=True)
             yield event.plain_result("获取表情详情失败了，呜呜...")
         finally:
+            self._cleanup_temp_files(temp_files)
             event.stop_event()

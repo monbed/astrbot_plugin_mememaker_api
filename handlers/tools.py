@@ -62,7 +62,7 @@ class ToolHandlers:
         if len(image_bytes_list) < min_images:
             # 如果不够，自动补充发送者头像
             if self.use_sender_when_no_image:
-                if b := await self._get_avatar(event.get_sender_id()):
+                if b := await self._get_avatar(event.get_sender_id(), event=event):
                     image_bytes_list.insert(0, b)
 
         if len(image_bytes_list) < min_images:

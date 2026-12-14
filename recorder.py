@@ -1,8 +1,10 @@
 import asyncio
-import aiosqlite
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import List, Optional, Tuple, Union
+
+import aiosqlite
 from astrbot.api import logger
-from typing import List, Tuple, Optional, Union
 
 class StatsRecorder:
     """负责管理插件的数据库读写（使用持久化连接和懒加载）"""
@@ -82,10 +84,14 @@ class StatsRecorder:
         cursor = await db.execute(query, params)
         return await cursor.fetchall()
 
-    async def get_recent_meme_keys(self, start_time) -> List[str]:
+    async def get_recent_meme_keys(self, start_time: datetime) -> List[str]:
         await self._ensure_initialized()
         db = await self._get_connection()
-        cursor = await db.execute("SELECT meme_key FROM meme_usage_logs WHERE timestamp >= ?", (start_time.isoformat(),))
+        if start_time.tzinfo is not None:
+            start_str = start_time.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            start_str = start_time.strftime("%Y-%m-%d %H:%M:%S")
+        cursor = await db.execute("SELECT meme_key FROM meme_usage_logs WHERE timestamp >= ?", (start_str,))
         rows = await cursor.fetchall()
         return [row[0] for row in rows]
 

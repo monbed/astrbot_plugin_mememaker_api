@@ -2,6 +2,53 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.2.0] - 2026-12-14
+
+参考 [Zhalstar/astrbot_plugin_memelite](https://github.com/Zhalstar/astrbot_plugin_memelite)，新增**本地内置本体一键自动安装**（默认开箱即用，同时完整保留远程 API 模式）以及**第三方表情包仓库全自动下载、配置与启动更新检测**。
+
+### 新增
+
+- **本地内置 Rust 本体（`local_client.py`）**：
+  - `requirements.txt` 加入 `meme-generator~=0.2.0`（Rust PyO3 预编译轮子，无 Pillow 冲突），插件安装/重载时由 AstrBot 自动安装，无需用户再手动部署 Docker 或独立 `meme-generator-server`。
+  - 新增 `backend_mode` 配置项（`local` 默认 / `api` 远程），`LocalMemeClient` 完整实现表情制作、预览、列表图、统计图、搜索与全部 13 种图片/GIF 工具，所有 Rust 计算与内置素材补全（`check_resources`）均在 `asyncio.to_thread` 中异步执行。
+- **第三方表情包库自动托管（`external_packs.py`）**：
+  - 支持在 WebUI 配置 `external_packs.repos` 或发送 `-添加表情库 <仓库地址>` 自动写入插件配置并持久化。
+  - 自动检测当前宿主机操作系统与架构（Linux / Windows / macOS / Android，`x86_64` / `aarch64`），从 GitHub Release（含无 Token API 限流时的 Web 页面降级解析）或 GitHub Actions（支持 `github_token` 与 `nightly.link` 备选）自动下载对应 `.so` / `.dll` / `.dylib` 动态库至 `$MEME_HOME/libraries/`，并提取仓库 `resources/` 下的图片与字体至 `$MEME_HOME/resources/`（防 Zip Slip 校验）。
+  - 自动增量更新 `$MEME_HOME/config.toml` 开启 `[meme] load_external_memes = true`（保留原配置注释与其他段，`tomllib` 校验后原子落盘）。
+  - **启动时自动检测更新**：在 `meme_generator` 首次初始化 `LazyLock` **之前**完成第三方库版本比对、下载更新与 `config.toml` 配置，首次安装与启动更新当次即刻生效；Windows 运行时 DLL 占用场景自动暂存 `.pending` 并在下次启动加载前落位。
+  - 新增超管管理指令：`-表情库列表`（别名 `-扩展表情列表`）、`-添加表情库`、`-更新表情库`、`-删除表情库`，权限由 `perms.handle_pack_manager` 控制。
+  - 新增可选配置 `external_packs.github_proxy`、`external_packs.github_token`（`secret: true`）、`external_packs.preferred_rust_tag`（默认 `stable`）与 `local_settings.meme_home`。
+
+## [2.1.0] - 2026-12-14
+
+全面适配 AstrBot 最新版（v4.30.0 ～ v4.30.4），并正式兼容 QQ 官方机器人（`qq_official` 与 `qq_official_webhook`）。向下保持兼容 AstrBot `>=4.16`。
+
+### 新增
+
+- **QQ 官方机器人全面兼容（`qq_official` / `qq_official_webhook`）**：
+  - `metadata.yaml` 的 `support_platforms` 正式新增 `qq_official`、`qq_official_webhook`。
+  - **被动回复发送**：后台表情制作与交互式补参统一改用 `event.send()`，并在交互过程中始终跟踪用户最新一条消息事件刷新 `msg_id`，不再走 `context.send_message()` 消耗每月主动推送额度或在无主动消息权限时失败。
+  - **QQ 官方头像获取**：按 `sender_avatar` extra → 原始消息 `author.avatar` / `mentions[].avatar` → C2C `event.get_user_info()` → 官方 OpenID 头像地址（`q.qlogo.cn/qqapp/{appid}/{openid}/640`）顺序获取，并校验返回内容确为合法图片；图片工具补图同样生效。
+  - **唤醒 `@机器人` 与占位 ID 过滤**：新增 `core/utils.py` 平台辅助工具，自动忽略 QQ 官方的唤醒 `@机器人`、私聊注入的 `At(qq="qq_official")`、`At(qq="all")` 等非目标提及，并清理残留的 `<qqbot-at-user .../>` / `<@!...>` 标记。
+  - **QQ 官方频道图片发送**：针对 AstrBot QQ 官方适配器频道（文字子频道 / 频道私信）仅读取 `file_image` 本地路径的机制，频道场景自动落盘临时图片并通过 `Image.fromFileSystem()` 发送，发送完成后立即清理。
+  - **QQ 官方 ZIP 压缩包发送与多图策略**：支持通过框架 `Comp.File` 向 QQ 官方群聊与 C2C 私聊发送多图压缩包；超过 4 张图且启用压缩包发送时自动打包，规避单条消息最多 5 次被动回复上限；文案去除 `.zip` 避免触发 QQ 官方非白名单域名拦截。
+  - **非数字 ID 支持**：`-群管理员` 管理指令支持 QQ 官方 OpenID（`member_openid` / `group_openid`）等非纯数字用户 ID 与群 ID。
+
+### 适配（AstrBot v4.30.x）
+
+- **过滤非用户消息事件（AstrBot ≥ 4.30.0）**：`universal_handler` 入口通过 `getattr(event, "event_kind", "message") != "message"` 排除定时任务、后台工具结果与子代理结果（`AgentWakeupEvent`），同时排除便携按钮回调（`is_button_interaction`）与视图交互回调（`get_ui_interaction`），避免误拦截系统回合或劫持交互会话。
+- **`SessionFilter` 公开导出优先**：优先从 `astrbot.api.util` 导入 `SessionFilter`（AstrBot ≥ 4.30.0 新增），旧版本自动回退至 `astrbot.core.utils.session_waiter`。
+- **多适配器会话隔离**：`UserInGroupSessionFilter` 与消息去重键均引入平台实例 ID，防止同时启用多个适配器（如 `aiocqhttp` + `qq_official`）时串会话。
+- **搜索翻页会话隔离**：`-表情搜索` 的 `session_waiter` 绑定 `UserInGroupSessionFilter()`，群聊翻页不再被其他群成员消息打断。
+- **插件重载配置刷新**：`PermissionManager` 支持重载时刷新 `superusers`、`perms` 与数据库连接引用，避免重载后残留旧配置或已关闭的 `StatsRecorder`；`terminate()` 同步清理撤回与去重缓存；`__init__` 规范调用 `super().__init__(context)`。
+
+### 修复
+
+- 修复 Python 3.12+ 下 `statistics.py` 向 SQLite 直接传递 `datetime` 对象触发的弃用警告，以及 `recorder.py` 使用 `isoformat()`（`T` 分隔符）与 SQLite `CURRENT_TIMESTAMP`（空格分隔符）比较可能偏差的问题。
+- 修复部分指令帮助与错误提示中硬编码 `-` 前缀的问题，统一使用配置的 `command_prefix`（方便 QQ 官方用户改为 `/`）。
+- 修复交互取消与重提示在 `command_prefix` 与全局 `wake_prefix`（如 `/`）相同时因 `message_str` 已剥离前缀导致取消指令失效的问题。
+- 修复 `help.py` 在 `date_created` 无时区信息时触发 `TypeError` 的边界情况。
+
 ## [v2.0.0] - 2026-09-22
 
 基于 [jmt059/astrbot_plugin_mememaker_api](https://github.com/jmt059/astrbot_plugin_mememaker_api) 二次开发的首个版本，全面适配 AstrBot 4.26+ 的入站图片本地化机制。**最低要求 AstrBot v4.16。**

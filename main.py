@@ -9,10 +9,12 @@ from astrbot.api import logger, AstrBotConfig
 from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.event.filter import EventMessageType
 from astrbot.api.star import Context, Star, StarTools
-from astrbot.api.message_components import Plain
 
 from .core.permission import PermissionManager
+from .core.utils import extract_plain_text
 from .api_client import APIClient
+from .external_packs import ExternalPackManager, resolve_meme_home
+from .local_client import LocalMemeClient
 from .manager import MemeManager
 from .recorder import StatsRecorder
 
@@ -51,14 +53,36 @@ class MemeMakerApiPlugin(
     一个功能强大、高度模块化的表情包制作与图片处理插件。
     """
     def __init__(self, context: Context, config: AstrBotConfig):
-        super().__init__(context, config)
+        super().__init__(context)
         self.config = config
 
         # 1. 加载配置
         # 空字符串不会被框架回填默认值，这里用 or 兜底
+        raw_mode = str(self.config.get("backend_mode") or "local").strip().lower()
+        self.backend_mode = raw_mode if raw_mode in ("local", "api") else "local"
+
         self.api_url = self.config.get("meme_generator_base_url") or "http://127.0.0.1:2233/"
         if not self.api_url.endswith('/'):
             self.api_url += '/'
+
+        local_config = self.config.get("local_settings", {}) or {}
+        self.check_resources_on_startup = bool(local_config.get("check_resources_on_startup", True))
+        self.custom_meme_home = str(local_config.get("meme_home") or "").strip()
+        # 在首次导入 meme_generator 前解析并应用 MEME_HOME，确保插件与 Rust 本体指向同一目录
+        self.meme_home = resolve_meme_home(self.custom_meme_home, apply_env=True)
+
+        packs_config = self.config.get("external_packs", {}) or {}
+        raw_repos = packs_config.get("repos", [])
+        self.external_repos: List[str] = (
+            [str(r).strip() for r in raw_repos if str(r or "").strip()]
+            if isinstance(raw_repos, list)
+            else []
+        )
+        self.auto_check_pack_update = bool(packs_config.get("auto_check_update_on_startup", True))
+        self.auto_update_meme_config = bool(packs_config.get("auto_update_config", True))
+        self.github_proxy = str(packs_config.get("github_proxy") or "").strip()
+        self.github_token = str(packs_config.get("github_token") or "").strip()
+        self.preferred_rust_tag = str(packs_config.get("preferred_rust_tag") or "stable").strip()
 
         main_config = self.context.get_config()
         self.prefix = self.config.get("command_prefix", "-")
@@ -93,7 +117,10 @@ class MemeMakerApiPlugin(
         self.zip_use_base64 = multi_image_config.get("zip_use_base64", False)
 
         # 2. 初始化所有管理器
-        self.api_client = APIClient(self.api_url, self.timeout)
+        if self.backend_mode == "local":
+            self.api_client: Any = LocalMemeClient(self.timeout)
+        else:
+            self.api_client = APIClient(self.api_url, self.timeout)
         self.meme_manager = MemeManager()
 
         # 数据目录：不传参数时框架从调用栈自动识别插件名（data/plugin_data/<插件名>），
@@ -102,6 +129,15 @@ class MemeMakerApiPlugin(
         self.db_path = data_dir / DB_FILE_NAME
         self._migrate_legacy_data(data_dir)
         self.recorder = StatsRecorder(self.db_path)
+        self.pack_manager = ExternalPackManager(
+            data_dir=data_dir,
+            meme_home=self.meme_home,
+            github_proxy=self.github_proxy,
+            github_token=self.github_token,
+            preferred_rust_tag=self.preferred_rust_tag,
+            auto_update_config=self.auto_update_meme_config,
+            timeout=max(int(self.timeout or 20), 60),
+        )
 
         self.recall_message_ids: Dict[str, List[str]] = {}
         self.active_sessions: Dict[str, Any] = {}
@@ -122,6 +158,11 @@ class MemeMakerApiPlugin(
             "全局禁用表情": self.handle_global_disable_meme,
             "全局启用表情": self.handle_global_enable_meme,
             "群管理员": self.handle_group_admin_manager,
+            "表情库列表": self.handle_pack_list,
+            "扩展表情列表": self.handle_pack_list,
+            "添加表情库": self.handle_pack_add,
+            "更新表情库": self.handle_pack_update,
+            "删除表情库": self.handle_pack_remove,
             "表情调用统计": self.handle_meme_stats,
             "随机表情": self.handle_random_meme,
             "水平翻转": "flip_horizontal",
@@ -148,15 +189,59 @@ class MemeMakerApiPlugin(
             recorder_instance=self.recorder
         )
         logger.info("权限系统在插件初始化时加载完成。")
-        self.processing_events: Set[Tuple[str, str]] = set()
+        self.processing_events: Set[Tuple[str, str, str]] = set()
 
     # ------------------------------------------------------------------ 生命周期
 
     async def initialize(self):
         """框架生命周期钩子：handler 绑定完成后调用，重 IO 初始化放这里。"""
         await self.recorder.initialize()
-        # 表情列表刷新走后台任务，避免 meme-generator 未启动时阻塞整个插件加载流程
-        self._create_background_task(self.meme_manager.refresh_memes(self.api_client))
+        # 启动引导放后台任务，避免资源/第三方库下载阻塞整个 AstrBot 启动流程
+        self._create_background_task(self._startup_bootstrap())
+
+    async def _startup_bootstrap(self) -> None:
+        """按严格顺序完成：第三方表情库同步与更新检测 -> 自动配置 -> 内置素材补全 -> 首次加载表情表。
+
+        顺序非常关键：Rust 版 meme_generator 在首次调用 get_memes() 时才会通过 LazyLock
+        读取 $MEME_HOME/config.toml 并 dlopen libraries/ 中的动态库，因此把第三方库下载与
+        config.toml 修改放在最前面，可实现首次启动或更新后即刻生效、无需二次重启。
+        """
+        try:
+            if self.external_repos or self.pack_manager.load_state():
+                logger.info(
+                    f"正在检查第三方表情包库（共 {len(self.external_repos)} 个，启动检测更新={self.auto_check_pack_update}）..."
+                )
+                results = await self.pack_manager.sync_all(
+                    self.external_repos,
+                    check_updates=self.auto_check_pack_update,
+                )
+                for item in results:
+                    if item.status in ("installed", "updated", "pending_restart"):
+                        logger.info(f"[第三方表情库] {item.repo_key}: {item.message}")
+                    elif item.status in ("partial", "failed"):
+                        logger.warning(f"[第三方表情库] {item.repo_key}: {item.message}")
+            else:
+                await asyncio.to_thread(self.pack_manager.apply_pending_updates)
+        except Exception as e:
+            logger.error(f"启动同步第三方表情库异常: {e}", exc_info=True)
+
+        if self.backend_mode == "local" and self.check_resources_on_startup:
+            try:
+                await self.api_client.check_resources()
+            except Exception as e:
+                logger.warning(f"本地内置表情包资源检查失败: {e}")
+
+        await self.meme_manager.refresh_memes(self.api_client)
+
+    async def _save_plugin_config(self) -> None:
+        """兼容新旧版 AstrBot 的插件配置持久化辅助方法。"""
+        save_async = getattr(self.config, "save_config_async", None)
+        if callable(save_async):
+            await save_async()
+            return
+        save_sync = getattr(self.config, "save_config", None)
+        if callable(save_sync):
+            await asyncio.to_thread(save_sync)
 
     async def terminate(self):
         """插件卸载/停用/重载时调用，用于释放资源"""
@@ -167,8 +252,11 @@ class MemeMakerApiPlugin(
             await asyncio.gather(*tasks, return_exceptions=True)
         self._background_tasks.clear()
         self.active_sessions.clear()
+        self.recall_message_ids.clear()
+        self.processing_events.clear()
 
         await self.api_client.close()
+        await self.pack_manager.close()
         await self.recorder.close()
         logger.info("MemeMakerApiPlugin 成功终止，所有连接已关闭。")
 
@@ -212,7 +300,22 @@ class MemeMakerApiPlugin(
 
     @filter.event_message_type(EventMessageType.ALL, priority=100)
     async def universal_handler(self, event: AstrMessageEvent):
-        if str(event.get_sender_id()) == str(event.get_self_id()): return
+        # AstrBot >= 4.30.0：定时任务、后台工具结果、子代理结果也会作为 AgentWakeupEvent 进入流水线，
+        # 只处理真实用户消息，避免劫持程序触发回合或误触发交互会话。
+        if getattr(event, "event_kind", "message") != "message":
+            return
+        # 排除按钮回调（>= 4.29.4）与视图交互回调（>= 4.30.0）
+        is_button_fn = getattr(event, "is_button_interaction", None)
+        if callable(is_button_fn) and is_button_fn():
+            return
+        get_ui_fn = getattr(event, "get_ui_interaction", None)
+        if callable(get_ui_fn) and get_ui_fn() is not None:
+            return
+
+        sender_id = str(event.get_sender_id() or "")
+        self_id = str(event.get_self_id() or "")
+        if sender_id and sender_id == self_id:
+            return
 
         session_id = UserInGroupSessionFilter().filter(event)
         if session_id in self.active_sessions:
@@ -226,16 +329,15 @@ class MemeMakerApiPlugin(
 
         event_key = None
         try:
-            event_key = (event.get_session_id(), event.message_obj.message_id)
+            msg_id = getattr(event.message_obj, "message_id", None) or str(id(event))
+            platform_key = str(event.get_platform_id() or event.get_platform_name() or "")
+            event_key = (platform_key, str(event.get_session_id()), str(msg_id))
             if event_key in self.processing_events: return
             self.processing_events.add(event_key)
         except Exception: return
 
         try:
-            message_text = " ".join(
-                c.text for c in event.get_messages()
-                if isinstance(c, Plain) and c.text
-            ).strip()
+            message_text = extract_plain_text(event)
             if not message_text.startswith(self.prefix): return
 
             cleaned_text = message_text[len(self.prefix):].strip()

@@ -2,12 +2,15 @@ from astrbot.api.event import AstrMessageEvent
 from astrbot.api.util import session_waiter, SessionController
 from astrbot.api import logger
 
+from ..core.utils import extract_plain_text
+from .generation import UserInGroupSessionFilter
+
 class SearchHandlers:
     """一个 Mixin 类，只包含表情搜索指令的处理器"""
 
     async def handle_meme_search(self, event: AstrMessageEvent, query: str):
         if not query:
-            yield event.plain_result("请输入搜索关键词，例如：-表情搜索 猫")
+            yield event.plain_result(f"请输入搜索关键词，例如：{self.prefix}表情搜索 猫")
             return
 
         try:
@@ -42,16 +45,19 @@ class SearchHandlers:
             @session_waiter(timeout=30)
             async def pagination_waiter(controller: SessionController, next_event: AstrMessageEvent):
                 nonlocal page_num
-                resp = next_event.get_message_str().strip()
+                resp = extract_plain_text(next_event) or next_event.get_message_str().strip()
                 if resp.isdigit() and 1 <= (page := int(resp)) <= total_page: page_num = page - 1
                 elif resp in ["上一页", "上页", "上", "←", "<", "<-"]: page_num = (page_num - 1 + total_page) % total_page
                 elif resp in ["下一页", "下页", "下", "→", ">", "->"]: page_num = (page_num + 1) % total_page
-                else: await next_event.send(event.plain_result("搜索会话已结束。")); controller.stop(); return
-                await next_event.send(event.plain_result(format_page()))
+                else:
+                    await next_event.send(next_event.plain_result("搜索会话已结束。"))
+                    controller.stop()
+                    return
+                await next_event.send(next_event.plain_result(format_page()))
                 controller.keep(timeout=30, reset_timeout=True)
 
             yield event.plain_result(format_page())
-            await pagination_waiter(event)
+            await pagination_waiter(event, session_filter=UserInGroupSessionFilter())
         except TimeoutError:
             yield event.plain_result("搜索会话超时，已自动结束。")
         except Exception as e:

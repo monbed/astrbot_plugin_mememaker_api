@@ -23,7 +23,7 @@ class APIClient:
             await self._session.close()
             logger.info("APIClient session 已成功关闭。")
 
-    async def _download_image(self, url: str) -> Optional[bytes]:
+    async def _download_image(self, url: str, *, quiet: bool = False) -> Optional[bytes]:
         try:
             session = await self._get_session()
             headers = {"User-Agent": "Mozilla/5.0"}
@@ -31,7 +31,10 @@ class APIClient:
                 r.raise_for_status()
                 return await r.read()
         except Exception as e:
-            logger.error(f"图片下载失败: {url} - {e}")
+            if quiet:
+                logger.debug(f"图片下载失败（将尝试备选来源）: {url} - {e}")
+            else:
+                logger.error(f"图片下载失败: {url} - {e}")
             return None
 
     async def _request(self, method: str, endpoint: str, **kwargs) -> Any:

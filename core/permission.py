@@ -59,6 +59,21 @@ class PermissionManager:
         self.recorder = recorder_instance
         self._initialized = True
 
+    def configure(
+        self,
+        superusers: Optional[List[str]] = None,
+        perms: Optional[Dict[str, str]] = None,
+        recorder_instance=None,
+    ) -> None:
+        """在插件重载或配置更新时刷新权限管理器状态，避免残留旧配置或已关闭的数据库连接。"""
+        if superusers is not None:
+            self.superusers = list(superusers)
+        if perms is not None:
+            self.perms = {k: PermLevel.from_str(v) for k, v in perms.items()}
+        if recorder_instance is not None:
+            self.recorder = recorder_instance
+        self._initialized = True
+
     @classmethod
     def get_instance(
         cls,
@@ -68,6 +83,12 @@ class PermissionManager:
     ) -> "PermissionManager":
         if cls._instance is None:
             cls._instance = cls(
+                superusers=superusers,
+                perms=perms,
+                recorder_instance=recorder_instance,
+            )
+        elif superusers is not None or perms is not None or recorder_instance is not None:
+            cls._instance.configure(
                 superusers=superusers,
                 perms=perms,
                 recorder_instance=recorder_instance,

@@ -52,7 +52,10 @@ class StatisticsHandlers:
             else: start, td, fmt, humanized = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0), relativedelta(months=1), "%b", "本年"
 
             # 3. 数据库查询
-            query = "SELECT meme_key, timestamp FROM meme_usage_logs WHERE timestamp >= ?"; params = [start]
+            # SQLite CURRENT_TIMESTAMP 以 UTC "YYYY-MM-DD HH:MM:SS" 文本存储；
+            # 直接传字符串既保证精确比较，也避免 Python 3.12+ sqlite3 默认 datetime 适配器的弃用警告。
+            start_str = start.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            query = "SELECT meme_key, timestamp FROM meme_usage_logs WHERE timestamp >= ?"; params = [start_str]
             scope_text = ""
             if is_my and is_global: query += " AND user_id = ?"; params.append(event.get_sender_id()); scope_text = "我的全局"
             elif is_my: query += " AND user_id = ? AND group_id = ?"; params.extend([event.get_sender_id(), event.get_group_id() or "private"]); scope_text = "我在本群"

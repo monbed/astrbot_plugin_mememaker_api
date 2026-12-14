@@ -1,10 +1,83 @@
 {
+  "backend_mode": {
+    "type": "string",
+    "description": "【重要】运行模式（本地内置 / 远程 API）",
+    "default": "local",
+    "options": ["local", "api"],
+    "labels": ["本地内置（自动安装本体，推荐）", "远程 HTTP API（独立部署服务）"],
+    "subtitles": [
+      "通过 PyPI meme-generator Rust 轮子在本地直接运行，无需单独部署服务端",
+      "连接独立部署的 meme-generator-rs Web API 服务（见下方 API 地址）"
+    ],
+    "hint": "选择 local 时插件会自动安装 meme-generator Rust 本体并补全内置素材；若使用 Docker 或远程服务器请选择 api。",
+    "obvious_hint": true
+  },
+  "local_settings": {
+    "type": "object",
+    "description": "本地内置本体设置",
+    "items": {
+      "check_resources_on_startup": {
+        "type": "bool",
+        "description": "启动时自动检查并下载内置表情素材与字体",
+        "default": true,
+        "hint": "首次启动会自动下载内置表情所需的图片与字体资源；确认素材完整后可关闭以加快启动速度"
+      },
+      "meme_home": {
+        "type": "string",
+        "description": "自定义 $MEME_HOME 目录（可选）",
+        "default": "",
+        "hint": "留空则优先读取环境变量 MEME_HOME，未设置时默认为用户目录下的 .meme_generator"
+      }
+    }
+  },
+  "external_packs": {
+    "type": "object",
+    "description": "第三方表情包库管理（自动下载动态库、素材与配置）",
+    "items": {
+      "repos": {
+        "type": "list",
+        "description": "第三方表情包 GitHub 仓库列表",
+        "default": [],
+        "hint": "填写基于 meme-generator-rs 的第三方表情库仓库地址，如 https://github.com/anyliew/jj-emoji 或 owner/repo；插件将自动下载适配当前系统的 .so/.dll/.dylib 动态库及 resources 素材"
+      },
+      "auto_check_update_on_startup": {
+        "type": "bool",
+        "description": "启动时自动检测更新",
+        "default": true,
+        "hint": "每次插件启动时自动检查上述仓库是否有新版本，有更新则自动下载替换动态库与素材"
+      },
+      "auto_update_config": {
+        "type": "bool",
+        "description": "自动开启外部表情加载配置",
+        "default": true,
+        "hint": "自动在 $MEME_HOME/config.toml 中设置 [meme] load_external_memes = true"
+      },
+      "github_proxy": {
+        "type": "string",
+        "description": "GitHub 下载加速代理前缀（可选）",
+        "default": "",
+        "hint": "如 https://ghfast.top/，仅用于加速 GitHub 文件与仓库压缩包下载，留空直连"
+      },
+      "github_token": {
+        "type": "string",
+        "description": "GitHub Token（可选）",
+        "default": "",
+        "secret": true,
+        "hint": "用于提高 GitHub API 速率上限，以及下载仅在 GitHub Actions 发布动态库的仓库（如 MemeCrafters/meme-generator-contrib-rs）"
+      },
+      "preferred_rust_tag": {
+        "type": "string",
+        "description": "动态库优先匹配的 Rust 工具链标识",
+        "default": "stable",
+        "hint": "当仓库同时发布多个 Rust 版本产物（如 stable 与 1.93.1）时优先选择匹配该标识的文件；PyPI 本体默认使用 stable"
+      }
+    }
+  },
   "meme_generator_base_url": {
     "type": "string",
-    "description": "【重要】Meme制作器API地址",
+    "description": "远程 Meme 制作器 API 地址（仅 api 模式生效）",
     "default": "http://127.0.0.1:2233/",
-    "hint": "请确保您的 meme-generator-rs 服务正在此地址运行，并以 '/' 结尾",
-    "obvious_hint": true
+    "hint": "仅当运行模式选择 api 时使用；请确保您的 meme-generator-rs 服务正在此地址运行，并以 '/' 结尾"
   },
   "timeout": {
     "type": "int",
@@ -85,13 +158,13 @@
         "type": "bool",
         "description": "启用合并转发",
         "default": true,
-        "hint": "图片数 > 直接发送阈值时，是否使用合并转发"
+        "hint": "图片数 > 直接发送阈值时，是否使用合并转发（仅 OneBot / Satori 支持；QQ 官方等不支持的平台会自动降级）"
       },
       "send_as_zip_enabled": {
         "type": "bool",
         "description": "启用压缩包发送",
         "default": true,
-        "hint": "当图片数量超过下方设定的压缩包阈值时，是否打包成 .zip 文件发送（仅 aiocqhttp 群聊）"
+        "hint": "当图片数量超过阈值时打包成 ZIP 文件发送（支持 aiocqhttp 群聊、QQ 官方群聊与私聊；QQ 官方超过 4 张图时会自动打包以避免超出被动回复次数上限）"
       },
       "zip_threshold": {
         "type": "int",
@@ -186,6 +259,12 @@
       "handle_global_enable_meme": {
         "type": "string",
         "description": "全局启用表情 指令权限",
+        "default": "超管",
+        "options": ["超管"]
+      },
+      "handle_pack_manager": {
+        "type": "string",
+        "description": "第三方表情库管理 指令权限",
         "default": "超管",
         "options": ["超管"]
       }
