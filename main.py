@@ -13,7 +13,11 @@ from astrbot.api.star import Context, Star, StarTools
 from .core.permission import PermissionManager
 from .core.utils import extract_plain_text
 from .api_client import APIClient
-from .external_packs import ExternalPackManager, resolve_meme_home
+from .external_packs import (
+    ExternalPackManager,
+    detect_local_meme_generator_rustc,
+    resolve_meme_home,
+)
 from .local_client import LocalMemeClient
 from .manager import MemeManager
 from .recorder import StatsRecorder
@@ -68,8 +72,6 @@ class MemeMakerApiPlugin(
         local_config = self.config.get("local_settings", {}) or {}
         self.check_resources_on_startup = bool(local_config.get("check_resources_on_startup", True))
         self.custom_meme_home = str(local_config.get("meme_home") or "").strip()
-        # 在首次导入 meme_generator 前解析并应用 MEME_HOME，确保插件与 Rust 本体指向同一目录
-        self.meme_home = resolve_meme_home(self.custom_meme_home, apply_env=True)
 
         packs_config = self.config.get("external_packs", {}) or {}
         raw_repos = packs_config.get("repos", [])
@@ -82,7 +84,8 @@ class MemeMakerApiPlugin(
         self.auto_update_meme_config = bool(packs_config.get("auto_update_config", True))
         self.github_proxy = str(packs_config.get("github_proxy") or "").strip()
         self.github_token = str(packs_config.get("github_token") or "").strip()
-        self.preferred_rust_tag = str(packs_config.get("preferred_rust_tag") or "stable").strip()
+        self.preferred_rust_tag = str(packs_config.get("preferred_rust_tag") or "auto").strip()
+        self.verify_rustc_abi = bool(packs_config.get("verify_rustc_abi", True))
 
         main_config = self.context.get_config()
         self.prefix = self.config.get("command_prefix", "-")
@@ -126,6 +129,14 @@ class MemeMakerApiPlugin(
         # 数据目录：不传参数时框架从调用栈自动识别插件名（data/plugin_data/<插件名>），
         # 与 WebUI「卸载并删除数据」的清理路径保持一致。
         data_dir = StarTools.get_data_dir()
+        # 在首次导入 meme_generator 前解析并应用 MEME_HOME：
+        # local 模式默认落在插件数据目录 data/plugin_data/<插件名>/meme_home（便于 Docker 持久化与随插件卸载清理），
+        # api 模式默认保持系统 $MEME_HOME 或 ~/.meme_generator 以匹配独立服务端。
+        self.meme_home = resolve_meme_home(
+            self.custom_meme_home,
+            default_dir=(data_dir / "meme_home") if self.backend_mode == "local" else None,
+            apply_env=(self.backend_mode == "local"),
+        )
         self.db_path = data_dir / DB_FILE_NAME
         self._migrate_legacy_data(data_dir)
         self.recorder = StatsRecorder(self.db_path)
@@ -136,6 +147,7 @@ class MemeMakerApiPlugin(
             github_token=self.github_token,
             preferred_rust_tag=self.preferred_rust_tag,
             auto_update_config=self.auto_update_meme_config,
+            verify_rustc_abi=self.verify_rustc_abi,
             timeout=max(int(self.timeout or 20), 60),
         )
 
@@ -206,6 +218,15 @@ class MemeMakerApiPlugin(
         读取 $MEME_HOME/config.toml 并 dlopen libraries/ 中的动态库，因此把第三方库下载与
         config.toml 修改放在最前面，可实现首次启动或更新后即刻生效、无需二次重启。
         """
+        if self.backend_mode == "local":
+            try:
+                host_rustc = await asyncio.to_thread(detect_local_meme_generator_rustc)
+                self.pack_manager.host_rustc = host_rustc
+                if host_rustc:
+                    logger.info(f"检测到本地 meme-generator 本体编译工具链: rustc {host_rustc}")
+            except Exception as e:
+                logger.debug(f"探测本地 meme-generator rustc 版本失败: {e}")
+
         try:
             if self.external_repos or self.pack_manager.load_state():
                 logger.info(
@@ -222,6 +243,7 @@ class MemeMakerApiPlugin(
                         logger.warning(f"[第三方表情库] {item.repo_key}: {item.message}")
             else:
                 await asyncio.to_thread(self.pack_manager.apply_pending_updates)
+                await asyncio.to_thread(self.pack_manager.quarantine_incompatible_libraries)
         except Exception as e:
             logger.error(f"启动同步第三方表情库异常: {e}", exc_info=True)
 

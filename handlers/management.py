@@ -160,10 +160,11 @@ class ManagementHandlers:
             state = self.pack_manager.load_state()
             mode_label = "本地内置 (meme-generator Rust)" if self.backend_mode == "local" else "远程 HTTP API"
             host = self.pack_manager.host
+            rustc_info = f" | 本体 rustc: {self.pack_manager.host_rustc}" if self.pack_manager.host_rustc else ""
             lines = [
                 "--- 表情后端与第三方库状态 ---",
                 f"运行模式：{mode_label}",
-                f"宿主机环境：{host.os_name}/{host.arch} ({host.lib_ext})",
+                f"宿主机环境：{host.os_name}/{host.arch} ({host.lib_ext}){rustc_info}",
                 f"数据根目录：{self.meme_home}",
                 f"已加载表情：{len(self.meme_manager.meme_infos)} 个",
             ]
@@ -184,7 +185,9 @@ class ManagementHandlers:
                     if info:
                         lib_file = info.get("library_file") or "未安装动态库"
                         ver = info.get("version") or "未知版本"
-                        lines.append(f"• {key} | 版本: {ver} | 动态库: {lib_file}")
+                        lib_rustc = info.get("rustc_version") or ""
+                        rustc_tag = f" (rustc {lib_rustc})" if lib_rustc else ""
+                        lines.append(f"• {key} | 版本: {ver} | 动态库: {lib_file}{rustc_tag}")
                     else:
                         lines.append(f"• {key} | 状态: 待下载（可发送 {self.prefix}更新表情库）")
                 for key, info in state.items():

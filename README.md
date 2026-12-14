@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.12+-blue.svg)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.16+-green.svg)
-![Version](https://img.shields.io/badge/plugin--version-2.2.0-blue)
+![Version](https://img.shields.io/badge/plugin--version-2.2.1-blue)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-orange)
 
 这是一款为 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 设计的功能强大、高度模块化的表情包制作与图片处理插件，基于 [meme-generator-rs](https://github.com/MemeCrafters/meme-generator-rs)（Rust 版）。**默认支持本地内置本体一键自动安装（无需单独部署 Docker/服务端）**，同时完整保留远程 HTTP API 模式，并内置**第三方表情包仓库自动下载与更新管理**。
@@ -80,10 +80,11 @@
 ### 方式 A：本地内置模式（默认，推荐，无需额外部署）
 
 1. 安装插件后 AstrBot 会自动安装 `meme-generator~=0.2.0`（Rust 版）。
-2. 首次启动插件时，后台会自动下载内置表情所需的图片与字体资源到 `$MEME_HOME/resources/`（默认为 `~/.meme_generator`，首次可能需要几分钟，期间不阻塞 AstrBot 启动）。
-3. **Linux / Docker 精简镜像提示**：若运行时提示缺少图形库或中文字体乱码，可在系统/容器内执行：
+2. **无需手动安装字体**：首次启动插件时，后台会自动下载内置表情所需的图片与**字体资源**到插件数据目录 `data/plugin_data/astrbot_plugin_mememaker_api/meme_home/resources/`（首次可能需要几分钟，期间不阻塞 AstrBot 启动，Docker 挂载 `data/` 后重启/升级不丢失）；第三方表情库自带的 `resources/fonts/` 也会自动同步。
+3. **Linux / Docker 精简镜像提示**：若运行时提示缺少图形库，或出现字体回退异常/中文方块（常见于无 `fontconfig` 或非英文 locale 环境），可执行：
    - Docker 精简镜像：`apt-get update && apt-get install -y libgl1 libglib2.0-0 fontconfig`
    - 常规 Debian/Ubuntu：`sudo apt install -y libegl1-mesa libgles2-mesa libgl1`
+   - 若 Linux 下中文字体渲染异常，启动环境添加 `export LANG=en_US.UTF-8`
 
 ### 方式 B：远程 HTTP API 模式（兼容已有部署）
 
@@ -93,6 +94,7 @@
 
 - **WebUI 配置方式**：在插件配置 → `第三方表情包库管理 (external_packs)` → `repos` 中填入基于 `meme-generator-rs` 的 GitHub 仓库地址（例如 `https://github.com/anyliew/jj-emoji`、`https://github.com/anyliew/meme-emoji`、`https://github.com/anyliew/crazy-emoji` 等），保存并重载即可。
 - **聊天指令方式（超管）**：直接发送 `-添加表情库 anyliew/jj-emoji`，会自动写入插件配置、下载对应架构的动态库与素材，并在 `$MEME_HOME/config.toml` 中开启 `load_external_memes = true`。
+- **Rust ABI 自动匹配与防崩溃保护**：Rust 动态库无跨编译器版本的稳定 ABI（例如 PyPI `meme-generator 0.2.3` 由 `rustc 1.93.1` 编译，加载 `rustc 1.99.0` 的 `stable` 产物会导致段错误崩溃）。插件默认启用 `preferred_rust_tag = "auto"` 与 `verify_rustc_abi = true`，会在不提前加载本体的情况下自动探测本体 `rustc` 版本，优先下载精确匹配版本的动态库，并在加载前隔离不兼容的 `.so`/`.dylib` 到 `$MEME_HOME/libraries_incompatible/`。
 - **启动更新检测**：默认开启 `external_packs.auto_check_update_on_startup`，每次启动 AstrBot 时会在 Rust 本体加载前自动检测并更新第三方表情库；运行时也可随时发送 `-更新表情库`。
 - **Actions-only 仓库提示**：如 `MemeCrafters/meme-generator-contrib-rs` 目前仅在 GitHub Actions 产出动态库，建议在 `external_packs.github_token` 中填写只读 GitHub Token（未填写时插件会尝试通过 `nightly.link` 下载）。
 - **生效时机说明**：Rust 动态库通过 `LazyLock` 在进程首次加载表情时一次性 `dlopen`；启动时自动下载/更新的库**当次即刻生效**，运行中新增或更新的库需要**重启 AstrBot**（远程 API 模式则重启服务端后发送 `-刷新表情`）。
@@ -235,13 +237,14 @@
 | :--- | :--- | :--- | :--- |
 | `backend_mode` | 下拉 | 运行模式：`local`（本地内置自动安装）/ `api`（远程 HTTP 服务） | `local` |
 | `local_settings.check_resources_on_startup` | 开关 | 本地模式下启动时自动检查并下载内置素材与字体 | `True` (开启) |
-| `local_settings.meme_home` | 文本 | 自定义 `$MEME_HOME` 根目录（留空使用环境变量或 `~/.meme_generator`） | `""` |
+| `local_settings.meme_home` | 文本 | 自定义 `$MEME_HOME` 根目录（留空时 `local` 默认用 `plugin_data/meme_home`，`api` 默认用 `~/.meme_generator`） | `""` |
 | `external_packs.repos` | 列表 | 第三方 Rust 表情包 GitHub 仓库地址列表 | `[]` |
 | `external_packs.auto_check_update_on_startup` | 开关 | 启动时自动检测并更新第三方表情库 | `True` (开启) |
 | `external_packs.auto_update_config` | 开关 | 自动在 `$MEME_HOME/config.toml` 开启 `load_external_memes = true` | `True` (开启) |
 | `external_packs.github_proxy` | 文本 | 可选 GitHub 文件下载加速代理前缀（如 `https://ghfast.top/`） | `""` |
 | `external_packs.github_token` | 密钥 | 可选 GitHub Token（防限流 / 下载 Actions 产物） | `""` |
-| `external_packs.preferred_rust_tag` | 文本 | 多 Rust 版本产物时的优先匹配标识 | `stable` |
+| `external_packs.preferred_rust_tag` | 文本 | 动态库优先匹配的 Rust 工具链标识（`auto` 自动匹配本体 `rustc` 版本） | `auto` |
+| `external_packs.verify_rustc_abi` | 开关 | 加载前校验动态库 Rust ABI 版本并隔离不兼容库（防段错误） | `True` (开启) |
 | `meme_generator_base_url` | 文本 | 远程 meme-generator-rs API 地址（仅 `api` 模式生效） | `http://127.0.0.1:2233/` |
 | `timeout` | 数字 | 网络请求超时（秒） | `20` |
 | `command_prefix` | 文本 | 插件指令专属前缀 | `-` |
@@ -276,7 +279,9 @@
 
 - 数据库（调用记录、插件管理员、表情启停规则）位于 `data/plugin_data/astrbot_plugin_mememaker_api/usage_stats.db`。
 - 第三方表情库版本与托管记录位于 `data/plugin_data/astrbot_plugin_mememaker_api/external_packs_state.json`。
-- 表情本体素材、动态库与配置文件位于 `$MEME_HOME`（默认 `~/.meme_generator`：`config.toml`、`libraries/`、`resources/`）。
+- 表情本体素材、动态库与配置文件（`config.toml`、`libraries/`、`resources/`）：
+  - `local` 模式默认位于 `data/plugin_data/astrbot_plugin_mememaker_api/meme_home/`（若设置了 `local_settings.meme_home` 或系统环境变量 `MEME_HOME` 则优先使用之）。
+  - `api` 模式默认位于系统 `$MEME_HOME` 或 `~/.meme_generator`。
 - 从旧版（作者 jmt059 时期）升级时，原 `data/plugin_data/meme_maker_api/usage_stats.db` 会在首次启动时自动迁移到新目录。
 - 在 WebUI 中卸载插件并勾选"删除数据"会一并清理该目录。
 

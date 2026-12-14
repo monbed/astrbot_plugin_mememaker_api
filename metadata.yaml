@@ -2,7 +2,7 @@ name: astrbot_plugin_mememaker_api # 插件唯一识别名（必须是合法 Pyt
 display_name: 表情包制作 Meme Maker API # 插件市场 / WebUI 展示名
 short_desc: 开箱即用的 Rust 表情包制作与图片工具插件，支持自动安装本体与第三方表情库托管 # 插件市场卡片短描述
 desc: 表情包制作插件（支持本地内置 meme-generator Rust 本体一键自动安装，也保留远程 HTTP API 模式）。通过关键词/快捷指令制作表情，支持第三方表情包仓库一键下载动态库（.so/.dll/.dylib）与素材、自动配置 config.toml 与启动更新检测，附带交互式补参、13 种图片工具、多级权限体系与调用统计。基于 jmt059/astrbot_plugin_mememaker_api 二次开发，全面兼容 AstrBot 4.30+ 与 QQ 官方机器人。
-version: "2.2.0" # 插件版本号（语义化版本，变更记录见 CHANGELOG.md）
+version: "2.2.1" # 插件版本号（语义化版本，变更记录见 CHANGELOG.md）
 author: monbed # 作者
 repo: https://github.com/monbed/astrbot_plugin_mememaker_api # 插件的仓库地址
 astrbot_version: ">=4.16" # 要求的 AstrBot 版本范围（PEP 440），不满足时框架拒绝加载

@@ -26,7 +26,7 @@
         "type": "string",
         "description": "自定义 $MEME_HOME 目录（可选）",
         "default": "",
-        "hint": "留空则优先读取环境变量 MEME_HOME，未设置时默认为用户目录下的 .meme_generator"
+        "hint": "留空时优先读取环境变量 MEME_HOME；未设置环境变量时，local 模式默认存入插件数据目录 data/plugin_data/astrbot_plugin_mememaker_api/meme_home（便于 Docker 持久化与卸载清理），api 模式默认为 ~/.meme_generator"
       }
     }
   },
@@ -68,8 +68,14 @@
       "preferred_rust_tag": {
         "type": "string",
         "description": "动态库优先匹配的 Rust 工具链标识",
-        "default": "stable",
-        "hint": "当仓库同时发布多个 Rust 版本产物（如 stable 与 1.93.1）时优先选择匹配该标识的文件；PyPI 本体默认使用 stable"
+        "default": "auto",
+        "hint": "推荐使用 auto：自动探测本地 meme-generator 本体的精确 rustc 版本（如 PyPI 0.2.3 为 1.93.1）并优先匹配同名产物，避免 Rust ABI 不一致导致段错误崩溃；远程 API 模式可按服务端版本手填具体版本号或 stable"
+      },
+      "verify_rustc_abi": {
+        "type": "bool",
+        "description": "加载前校验动态库 Rust ABI 版本（强烈建议开启）",
+        "default": true,
+        "hint": "本地模式下自动核对第三方 .so/.dylib 的 rustc 版本与本体是否一致，自动拦截或隔离不兼容产物以防止 Python 进程核心转储崩溃"
       }
     }
   },

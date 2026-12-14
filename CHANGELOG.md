@@ -2,6 +2,16 @@
 
 本项目遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.2.1] - 2026-12-15
+
+修复第三方 Rust 动态库跨 `rustc` 版本加载引发段错误崩溃的问题，并将本地模式数据目录默认切换至 AstrBot 插件数据目录。
+
+### 修复与改进
+
+- **Rust ABI 自动匹配与防段错误保护**：在不提前触发 `LazyLock` 的前提下自动探测本地 `meme-generator` 本体二进制的 `rustc` 版本（如 PyPI `0.2.3` 为 `1.93.1`），默认 `external_packs.preferred_rust_tag` 改为 `auto`（并兼容旧配置的 `stable` 自动纠偏），优先下载精确匹配版本产物；新增 `external_packs.verify_rustc_abi`（默认 `true`），下载时及启动加载前自动校验 `.so`/`.dylib` 的 `rustc` 版本，拦截并隔离不兼容产物至 `$MEME_HOME/libraries_incompatible/`。
+- **本地模式默认数据目录改为 `plugin_data`**：`local` 模式下 `$MEME_HOME` 默认存入 `data/plugin_data/astrbot_plugin_mememaker_api/meme_home/`（优先级：`local_settings.meme_home` > 系统环境变量 `MEME_HOME` > `plugin_data/meme_home`），便于 Docker 持久化与卸载清理；`api` 模式默认保持 `~/.meme_generator`。
+- `-表情库列表` 新增显示本地本体与各扩展库的 `rustc` 版本信息。
+
 ## [2.2.0] - 2026-12-14
 
 参考 [Zhalstar/astrbot_plugin_memelite](https://github.com/Zhalstar/astrbot_plugin_memelite)，新增**本地内置本体一键自动安装**（默认开箱即用，同时完整保留远程 API 模式）以及**第三方表情包仓库全自动下载、配置与启动更新检测**。
@@ -17,7 +27,7 @@
   - 自动增量更新 `$MEME_HOME/config.toml` 开启 `[meme] load_external_memes = true`（保留原配置注释与其他段，`tomllib` 校验后原子落盘）。
   - **启动时自动检测更新**：在 `meme_generator` 首次初始化 `LazyLock` **之前**完成第三方库版本比对、下载更新与 `config.toml` 配置，首次安装与启动更新当次即刻生效；Windows 运行时 DLL 占用场景自动暂存 `.pending` 并在下次启动加载前落位。
   - 新增超管管理指令：`-表情库列表`（别名 `-扩展表情列表`）、`-添加表情库`、`-更新表情库`、`-删除表情库`，权限由 `perms.handle_pack_manager` 控制。
-  - 新增可选配置 `external_packs.github_proxy`、`external_packs.github_token`（`secret: true`）、`external_packs.preferred_rust_tag`（默认 `stable`）与 `local_settings.meme_home`。
+  - 新增可选配置 `external_packs.github_proxy`、`external_packs.github_token`（`secret: true`）、`external_packs.preferred_rust_tag` 与 `local_settings.meme_home`。
 
 ## [2.1.0] - 2026-12-14
 

@@ -1,4 +1,6 @@
 import asyncio
+import importlib.metadata
+import importlib.util
 import io
 import json
 import os
@@ -12,7 +14,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import quote, unquote, urlparse
 
 import aiohttp
@@ -22,6 +24,12 @@ _REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _EXPANDED_ASSET_HREF_RE = re.compile(
     r'href="(/[^"]+?/releases/download/[^"]+)"'
 )
+_RUSTC_VERSION_RE = re.compile(rb"rustc version (\d+\.\d+\.\d+)")
+_SEMVER_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
+# PyPI meme-generator 已知发行版对应的编译 rustc 版本（用于 Windows .pyd 等剥离 .comment 段时的兜底）
+_KNOWN_PYPI_RUSTC: Dict[str, str] = {
+    "0.2.3": "1.93.1",
+}
 _LIBRARY_EXTS = (".so", ".dll", ".dylib")
 _ARCHIVE_EXTS = (".zip", ".tar.gz", ".tgz")
 _IGNORED_ASSET_EXTS = (".sha256", ".sha512", ".md5", ".sig", ".asc", ".txt", ".json", ".md")
@@ -100,6 +108,58 @@ def detect_host_platform() -> HostPlatform:
     return HostPlatform(os_name=os_name, arch=arch, lib_ext=lib_ext)
 
 
+def detect_binary_rustc_version(source: Union[Path, bytes]) -> Optional[str]:
+    """从编译产物（.so / .dylib / .pyd / .dll）字节中提取嵌入的 rustc 版本号。
+
+    纯只读扫描，不执行 dlopen，零崩溃风险；Linux/macOS 的 Rust 产物通常在 .comment 段
+    包含 `rustc version X.Y.Z (...)`。若产物已剥离该信息（如部分 Windows DLL），返回 None。
+    """
+    try:
+        data = source if isinstance(source, (bytes, bytearray, memoryview)) else Path(source).read_bytes()
+    except OSError:
+        return None
+    match = _RUSTC_VERSION_RE.search(data)
+    if match:
+        return match.group(1).decode("ascii", errors="ignore")
+    return None
+
+
+def detect_local_meme_generator_rustc() -> Optional[str]:
+    """在不导入 `meme_generator` 的前提下，探测已安装的本地 Rust 本体所用的 rustc 版本。
+
+    避免提前触发 Rust LazyLock；优先扫描二进制扩展文件，Windows 等无 .comment 段的环境
+    回退至 PyPI 版本映射表。
+    """
+    try:
+        spec = importlib.util.find_spec("meme_generator")
+    except Exception:
+        spec = None
+
+    if spec is not None:
+        candidates: List[Path] = []
+        if spec.origin and spec.origin.endswith((".so", ".pyd", ".dylib")):
+            candidates.append(Path(spec.origin))
+        for loc in spec.submodule_search_locations or []:
+            loc_path = Path(loc)
+            if loc_path.is_dir():
+                for ext in ("*.so", "*.pyd", "*.dylib"):
+                    candidates.extend(loc_path.glob(ext))
+        for bin_path in candidates:
+            ver = detect_binary_rustc_version(bin_path)
+            if ver:
+                return ver
+
+    try:
+        pkg_ver = importlib.metadata.version("meme-generator")
+        if pkg_ver in _KNOWN_PYPI_RUSTC:
+            return _KNOWN_PYPI_RUSTC[pkg_ver]
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    except Exception:
+        pass
+    return None
+
+
 def parse_github_repo(raw: str) -> Tuple[str, str]:
     """将各种形式的 GitHub 仓库输入解析为 `(owner, repo)`。
 
@@ -145,8 +205,18 @@ def parse_github_repo(raw: str) -> Tuple[str, str]:
     return owner, repo
 
 
-def resolve_meme_home(custom_path: str = "", *, apply_env: bool = True) -> Path:
-    """解析 `$MEME_HOME` 路径；若用户配置了自定义路径且 `apply_env=True`，同步写入环境变量。"""
+def resolve_meme_home(
+    custom_path: str = "",
+    *,
+    default_dir: Optional[Path] = None,
+    apply_env: bool = True,
+) -> Path:
+    """解析 `$MEME_HOME` 路径。
+
+    优先级：用户配置 `custom_path` > 系统环境变量 `MEME_HOME` > `default_dir`（如 plugin_data/meme_home）
+    > `~/.meme_generator`。当 `apply_env=True` 时同步写入 `os.environ["MEME_HOME"]`，确保本地
+    Rust 本体与本插件始终指向同一目录。
+    """
     custom = (custom_path or "").strip()
     if custom:
         home = Path(custom).expanduser().resolve()
@@ -156,6 +226,11 @@ def resolve_meme_home(custom_path: str = "", *, apply_env: bool = True) -> Path:
     env_home = os.environ.get("MEME_HOME", "").strip()
     if env_home:
         return Path(env_home).expanduser()
+    if default_dir is not None:
+        home = Path(default_dir).expanduser().resolve()
+        if apply_env:
+            os.environ["MEME_HOME"] = str(home)
+        return home
     return Path.home() / ".meme_generator"
 
 
@@ -267,13 +342,20 @@ def _asset_matches_arch(tokens: List[str], name_lower: str, arch: str) -> bool:
     return False
 
 
-def select_best_library_asset(
+def rank_library_assets(
     assets: List[ReleaseAsset],
     host: HostPlatform,
-    preferred_rust_tag: str = "stable",
-) -> Optional[ReleaseAsset]:
-    """从 Release / Actions 产物列表中为当前系统与架构选择最合适的动态库产物。"""
+    preferred_rust_tag: str = "auto",
+    host_rustc: Optional[str] = None,
+) -> List[ReleaseAsset]:
+    """从 Release / Actions 产物列表中筛选适配当前系统与架构的动态库，按匹配优先级从高到低排序。
+
+    当已知本地 `meme_generator` 的精确 rustc 版本（如 1.93.1）且配置为 `auto` / 空 / 旧默认值 `stable` 时，
+    始终优先选择精确匹配 `host_rustc` 的产物，避免 Rust 无稳定 ABI 导致加载 `stable` 新编译器产物时发生段错误。
+    """
     pref = (preferred_rust_tag or "").strip().lower()
+    rustc_target = (host_rustc or "").strip().lower()
+    explicit_version_pref = bool(pref and _SEMVER_RE.match(pref))
     candidates: List[Tuple[int, ReleaseAsset]] = []
 
     for asset in assets:
@@ -301,8 +383,12 @@ def select_best_library_asset(
         score = 100
         if is_direct_lib:
             score += 30
-        if pref and (pref in name_lower):
-            score += 20
+        if explicit_version_pref and (pref in name_lower):
+            score += 50
+        elif rustc_target and (rustc_target in name_lower):
+            score += 40
+        elif pref and pref != "auto" and (pref in name_lower):
+            score += 15
         elif "stable" in name_lower:
             score += 10
         # 若宿主机是标准 linux，排除 musl 与 glibc 冲突（优先 glibc/无标记）
@@ -310,10 +396,21 @@ def select_best_library_asset(
             score -= 5
         candidates.append((score, asset))
 
-    if not candidates:
-        return None
     candidates.sort(key=lambda item: item[0], reverse=True)
-    return candidates[0][1]
+    return [item[1] for item in candidates]
+
+
+def select_best_library_asset(
+    assets: List[ReleaseAsset],
+    host: HostPlatform,
+    preferred_rust_tag: str = "auto",
+    host_rustc: Optional[str] = None,
+) -> Optional[ReleaseAsset]:
+    """返回优先级最高的适配动态库产物。"""
+    ranked = rank_library_assets(
+        assets, host, preferred_rust_tag=preferred_rust_tag, host_rustc=host_rustc
+    )
+    return ranked[0] if ranked else None
 
 
 def select_resource_asset(assets: List[ReleaseAsset]) -> Optional[ReleaseAsset]:
@@ -432,13 +529,16 @@ class ExternalPackManager:
         *,
         github_proxy: str = "",
         github_token: str = "",
-        preferred_rust_tag: str = "stable",
+        preferred_rust_tag: str = "auto",
         auto_update_config: bool = True,
+        host_rustc: Optional[str] = None,
+        verify_rustc_abi: bool = True,
         timeout: int = 60,
     ):
         self.data_dir = Path(data_dir)
         self.meme_home = Path(meme_home)
         self.libraries_dir = self.meme_home / "libraries"
+        self.incompatible_dir = self.meme_home / "libraries_incompatible"
         self.resources_dir = self.meme_home / "resources"
         self.state_path = self.data_dir / "external_packs_state.json"
 
@@ -446,8 +546,10 @@ class ExternalPackManager:
         if self.github_proxy and not self.github_proxy.endswith("/"):
             self.github_proxy += "/"
         self.github_token = (github_token or "").strip()
-        self.preferred_rust_tag = (preferred_rust_tag or "stable").strip()
+        self.preferred_rust_tag = (preferred_rust_tag or "auto").strip()
         self.auto_update_config = auto_update_config
+        self.host_rustc: Optional[str] = (host_rustc or "").strip() or None
+        self.verify_rustc_abi = bool(verify_rustc_abi)
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._session: Optional[aiohttp.ClientSession] = None
         self.host = detect_host_platform()
@@ -509,6 +611,33 @@ class ExternalPackManager:
             except OSError as e:
                 logger.warning(f"应用待生效动态库 {pending.name} 失败: {e}")
         return applied
+
+    def quarantine_incompatible_libraries(self) -> List[Tuple[str, str]]:
+        """在本地 `meme_generator` 加载前隔离与本体 rustc 版本不一致的动态库，防止进程段错误崩溃。
+
+        返回被隔离的 `(文件名, 检测到的 rustc 版本)` 列表。
+        """
+        if not self.verify_rustc_abi or not self.host_rustc or not self.libraries_dir.exists():
+            return []
+        quarantined: List[Tuple[str, str]] = []
+        for entry in list(self.libraries_dir.iterdir()):
+            if not entry.is_file() or entry.suffix.lower() not in _LIBRARY_EXTS:
+                continue
+            lib_rustc = detect_binary_rustc_version(entry)
+            if lib_rustc and lib_rustc != self.host_rustc:
+                self.incompatible_dir.mkdir(parents=True, exist_ok=True)
+                dest = self.incompatible_dir / entry.name
+                try:
+                    os.replace(entry, dest)
+                    quarantined.append((entry.name, lib_rustc))
+                    logger.error(
+                        f"[ABI 保护] 已将动态库 {entry.name}（rustc {lib_rustc}）移至 {dest}："
+                        f"与本地 meme-generator 本体（rustc {self.host_rustc}）ABI 不兼容，"
+                        "直接加载会导致 Python 进程段错误崩溃。"
+                    )
+                except OSError as e:
+                    logger.error(f"[ABI 保护] 隔离不兼容动态库 {entry.name} 失败: {e}")
+        return quarantined
 
     # ------------------------------------------------------------------ Release / Actions 查询
 
@@ -810,9 +939,19 @@ class ExternalPackManager:
         state = self.load_state()
         prev = state.get(repo_key) or {}
         prev_lib = prev.get("library_file", "")
-        lib_exists = bool(prev_lib and (self.libraries_dir / prev_lib).exists())
+        prev_lib_path = self.libraries_dir / prev_lib if prev_lib else None
+        lib_exists = bool(prev_lib_path and prev_lib_path.exists())
+        # 若现有本地动态库与当前本体 rustc ABI 不匹配，视为失效必须重新下载匹配版本
+        existing_abi_ok = True
+        if lib_exists and self.verify_rustc_abi and self.host_rustc and prev_lib_path is not None:
+            existing_rustc = await asyncio.to_thread(detect_binary_rustc_version, prev_lib_path)
+            if existing_rustc and existing_rustc != self.host_rustc:
+                logger.warning(
+                    f"检测到已安装的 {prev_lib}（rustc {existing_rustc}）与本体（rustc {self.host_rustc}）不匹配，将尝试切换至兼容产物。"
+                )
+                existing_abi_ok = False
 
-        if prev and lib_exists and not force and not check_updates:
+        if prev and lib_exists and existing_abi_ok and not force and not check_updates:
             return PackSyncResult(
                 repo_key=repo_key,
                 status="up_to_date",
@@ -823,14 +962,19 @@ class ExternalPackManager:
 
         try:
             info = await self.fetch_latest_info(owner, repo)
-            lib_asset = select_best_library_asset(
-                info.assets, self.host, self.preferred_rust_tag
+            ranked_assets = rank_library_assets(
+                info.assets,
+                self.host,
+                preferred_rust_tag=self.preferred_rust_tag,
+                host_rustc=self.host_rustc,
             )
+            lib_asset = ranked_assets[0] if ranked_assets else None
 
-            # 版本对比：已安装、文件存在、版本与产物均未变化则跳过下载
+            # 版本对比：已安装、文件存在、ABI 兼容、版本与产物均未变化则跳过下载
             if (
                 prev
                 and lib_exists
+                and existing_abi_ok
                 and not force
                 and prev.get("version") == info.version
                 and (lib_asset is None or prev.get("asset_name") == lib_asset.name)
@@ -846,21 +990,53 @@ class ExternalPackManager:
                     message=f"已是最新版本（{info.version}）",
                 )
 
-            # 1. 下载并安装动态库（.so / .dll / .dylib）
-            saved_lib_name = prev_lib
+            # 1. 下载并安装动态库（.so / .dll / .dylib），按优先级依次尝试并通过 rustc ABI 校验
+            saved_lib_name = prev_lib if existing_abi_ok else ""
             pending_restart = False
             lib_error = ""
-            if lib_asset is not None:
-                try:
-                    raw_lib_name, lib_bytes = await self._download_library_asset(
-                        owner, repo, lib_asset, info.default_branch
-                    )
+            chosen_asset: Optional[ReleaseAsset] = None
+            detected_lib_rustc: Optional[str] = None
+            abi_mismatch_errors: List[str] = []
+
+            if ranked_assets:
+                for candidate in ranked_assets:
+                    try:
+                        raw_lib_name, lib_bytes = await self._download_library_asset(
+                            owner, repo, candidate, info.default_branch
+                        )
+                    except Exception as e:
+                        lib_error = str(e)
+                        logger.warning(f"下载 {repo_key} 动态库 {candidate.name} 失败: {e}")
+                        continue
+
+                    cand_rustc = await asyncio.to_thread(detect_binary_rustc_version, lib_bytes)
+                    if (
+                        self.verify_rustc_abi
+                        and self.host_rustc
+                        and cand_rustc
+                        and cand_rustc != self.host_rustc
+                    ):
+                        mismatch_msg = (
+                            f"{candidate.name} 编译自 rustc {cand_rustc}，"
+                            f"与本地本体 rustc {self.host_rustc} 不兼容（已拦截以防段错误）"
+                        )
+                        abi_mismatch_errors.append(mismatch_msg)
+                        logger.warning(f"[ABI 保护] {repo_key}: {mismatch_msg}")
+                        continue
+
                     saved_lib_name, pending_restart = await asyncio.to_thread(
                         self._write_library_file, raw_lib_name, lib_bytes, prev_lib or None
                     )
-                except Exception as e:
-                    lib_error = str(e)
-                    logger.warning(f"下载 {repo_key} 动态库失败: {e}")
+                    chosen_asset = candidate
+                    detected_lib_rustc = cand_rustc
+                    lib_error = ""
+                    break
+
+                if chosen_asset is None and abi_mismatch_errors:
+                    lib_error = "；".join(abi_mismatch_errors)
+                    # 若先前残留了不兼容旧库，将其隔离避免崩溃
+                    if prev_lib_path is not None and prev_lib_path.exists() and not existing_abi_ok:
+                        await asyncio.to_thread(self.quarantine_incompatible_libraries)
             else:
                 lib_error = (
                     f"未在 {repo_key} 中找到适配当前平台"
@@ -885,13 +1061,15 @@ class ExternalPackManager:
                 )
 
             # 4. 持久化状态
+            effective_asset = chosen_asset or lib_asset
             state[repo_key] = {
                 "repo_url": f"https://github.com/{repo_key}",
                 "version": info.version,
                 "source": info.source,
-                "asset_name": lib_asset.name if lib_asset else prev.get("asset_name", ""),
-                "asset_updated_at": lib_asset.updated_at if lib_asset else prev.get("asset_updated_at", ""),
+                "asset_name": effective_asset.name if effective_asset else prev.get("asset_name", ""),
+                "asset_updated_at": effective_asset.updated_at if effective_asset else prev.get("asset_updated_at", ""),
                 "library_file": saved_lib_name,
+                "rustc_version": detected_lib_rustc or prev.get("rustc_version", ""),
                 "resource_count": resource_count,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
@@ -956,6 +1134,9 @@ class ExternalPackManager:
         for _, raw_str in normalized_keys:
             res = await self.sync_repo(raw_str, force=force, check_updates=check_updates)
             results.append(res)
+
+        # 兜底扫描：隔离任何与本地本体 rustc 不匹配的残留或手动放入的动态库，确保不引发段错误
+        await asyncio.to_thread(self.quarantine_incompatible_libraries)
 
         # 若配置了外部仓库或 libraries 目录已有动态库，确保 config.toml 已启用外部加载
         if self.auto_update_config and (
