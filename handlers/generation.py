@@ -572,11 +572,9 @@ class GenerationHandlers:
                     sender_name = str(event.get_sender_id())
                 image_names_list.insert(0, sender_name)
         
+        # 调用方（普通关键词 / 快捷指令 / 随机表情）均已提前剥离触发词，
+        # 这里直接解析纯参数文本，避免正文开头命中其他表情的单字/短关键词被误删。
         text_to_parse = text.strip()
-        
-        keyword_in_text = self.meme_manager.find_keyword_in_text(text_to_parse, self.fuzzy_match)
-        if keyword_in_text:
-            text_to_parse = text_to_parse.replace(keyword_in_text, "", 1).strip()
         
         try:
             args = shlex.split(text_to_parse)

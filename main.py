@@ -389,25 +389,46 @@ class MemeMakerApiPlugin(
                         event.stop_event()
                     return
 
+            # 快捷指令匹配：先全局尝试整行 fullmatch，再尝试最长前缀 match；
+            # 先做正则匹配再查禁用表，避免每条消息遍历所有快捷指令都触发数据库查询。
+            group_id = event.get_group_id()
             for sc_data in self.meme_manager.shortcuts:
-                if await self.recorder.is_meme_disabled(sc_data["meme"].key, event.get_group_id()): continue
                 if match := sc_data["pattern"].fullmatch(cleaned_text):
+                    if await self.recorder.is_meme_disabled(sc_data["meme"].key, group_id):
+                        continue
                     await self._prefetch_images(event)
                     self._create_background_task(self.handle_shortcut(event, sc_data["meme"], sc_data["shortcut"], match, ""))
                     event.stop_event()
                     return
+
+            best_prefix_sc = None
+            best_prefix_match = None
+            for sc_data in self.meme_manager.shortcuts:
                 if match := sc_data["pattern"].match(cleaned_text):
-                    trailing_text = cleaned_text[match.end():].strip()
-                    await self._prefetch_images(event)
-                    self._create_background_task(self.handle_shortcut(event, sc_data["meme"], sc_data["shortcut"], match, trailing_text))
-                    event.stop_event()
-                    return
+                    if match.end() <= 0:
+                        continue
+                    if best_prefix_match is not None and match.end() <= best_prefix_match.end():
+                        continue
+                    if await self.recorder.is_meme_disabled(sc_data["meme"].key, group_id):
+                        continue
+                    best_prefix_sc = sc_data
+                    best_prefix_match = match
+
+            if best_prefix_sc is not None and best_prefix_match is not None:
+                trailing_text = cleaned_text[best_prefix_match.end():].strip()
+                await self._prefetch_images(event)
+                self._create_background_task(
+                    self.handle_shortcut(event, best_prefix_sc["meme"], best_prefix_sc["shortcut"], best_prefix_match, trailing_text)
+                )
+                event.stop_event()
+                return
 
             if keyword := self.meme_manager.find_keyword_in_text(cleaned_text, self.fuzzy_match):
                 if meme_info := self.meme_manager.find_meme_by_keyword(keyword):
-                    if not await self.recorder.is_meme_disabled(meme_info.key, event.get_group_id()):
+                    if not await self.recorder.is_meme_disabled(meme_info.key, group_id):
+                        arg_text = cleaned_text[len(keyword):].strip()
                         await self._prefetch_images(event)
-                        self._create_background_task(self.meme_generate_handler(event, meme_info, cleaned_text))
+                        self._create_background_task(self.meme_generate_handler(event, meme_info, arg_text))
                         event.stop_event()
 
         finally:

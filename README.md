@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.12+-blue.svg)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.16+-green.svg)
-![Version](https://img.shields.io/badge/plugin--version-2.2.2-blue)
+![Version](https://img.shields.io/badge/plugin--version-2.2.3-blue)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-orange)
 
 这是一款为 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 设计的功能强大、高度模块化的表情包制作与图片处理插件，基于 [meme-generator-rs](https://github.com/MemeCrafters/meme-generator-rs)（Rust 版）。**默认支持本地内置本体一键自动安装（无需单独部署 Docker/服务端）**，同时完整保留远程 HTTP API 模式，并内置**第三方表情包仓库自动下载与更新管理**。
