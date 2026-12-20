@@ -1,169 +1,112 @@
-from functools import wraps
-import inspect
-from typing import Awaitable, Callable, Any, AsyncGenerator, Dict, List, Optional, Union, cast
+from collections.abc import Mapping
 from enum import IntEnum
-from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import (
-    AiocqhttpMessageEvent,
-)
-from astrbot import logger
-# 注意: 这个文件依赖 core/utils.py 中的 get_ats, 请确保它存在
-from .utils import get_ats 
+from functools import wraps
+
+from astrbot.api import logger
+from astrbot.api.event import AstrMessageEvent
+
+from .utils import qq_sender_role
+
 
 class PermLevel(IntEnum):
-    """定义用户的权限等级。数字越小，权限越高。"""
+    """数字越小权限越高；插件管理员在授权群内等同于群管理员。"""
+
     SUPERUSER = 0
     OWNER = 1
     ADMIN = 2
     MEMBER = 3
-    UNKNOWN = 4
 
-    def __str__(self):
-        return {
-            PermLevel.SUPERUSER: "超管",
-            PermLevel.OWNER: "群主",
-            PermLevel.ADMIN: "管理员",
-            PermLevel.MEMBER: "成员",
-        }.get(self, "未知")
-
-    @classmethod
-    def from_str(cls, perm_str: str):
-        return {
-            "超管": cls.SUPERUSER,
-            "群主": cls.OWNER,
-            "管理员": cls.ADMIN,
-            "成员": cls.MEMBER,
-        }.get(perm_str, cls.UNKNOWN)
+    def __str__(self) -> str:
+        return ("超管", "群主", "管理员", "成员")[self]
 
 
 class PermissionManager:
-    _instance: Optional["PermissionManager"] = None
+    """每个插件实例独立持有配置快照及数据库引用。"""
 
-    def __new__(cls, *args, **kwargs):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._initialized = False
-        return cls._instance
-
-    def __init__(
-        self,
-        superusers: Optional[List[str]] = None,
-        perms: Optional[Dict[str, str]] = None,
-        recorder_instance=None, # 保留 recorder 用于插件管理员检查
-    ):
-        if self._initialized:
-            return
-        self.superusers = superusers or []
-        if perms is None:
-            raise ValueError("初始化必须传入 perms")
-        self.perms: Dict[str, PermLevel] = {
-            k: PermLevel.from_str(v) for k, v in perms.items()
-        }
+    def __init__(self, superusers, perms, recorder_instance):
+        self.superusers = frozenset(str(uid) for uid in superusers if uid)
         self.recorder = recorder_instance
-        self._initialized = True
+        # 只有 schema 允许下放的指令才读取配置。未知指令或非法等级收紧到超管。
+        config = perms if isinstance(perms, Mapping) else {}
+        allowed = {
+            str(level): level for level in PermLevel if level != PermLevel.MEMBER
+        }
+        self.requirements = {
+            key: allowed.get(str(config.get(key)), PermLevel.SUPERUSER)
+            for key in ("handle_refresh_memes", "handle_manager_list", "group_memes")
+        }
 
-    @classmethod
-    def get_instance(
-        cls,
-        superusers: Optional[List[str]] = None,
-        perms: Optional[Dict[str, str]] = None,
-        recorder_instance=None,
-    ) -> "PermissionManager":
-        if cls._instance is None:
-            cls._instance = cls(
-                superusers=superusers,
-                perms=perms,
-                recorder_instance=recorder_instance,
-            )
-        return cls._instance
-
-    async def get_perm_level(
-        self, event: AiocqhttpMessageEvent, user_id: str | int
+    async def _native_level(
+        self, event: AstrMessageEvent, group_id: str, uid: str
     ) -> PermLevel:
-        user_id = str(user_id)
-        group_id = event.get_group_id()
-        if not group_id or not user_id:
-            return PermLevel.MEMBER # 私聊或无效用户视为普通成员
-
-        # 1. 检查是否为超级用户
-        if user_id in self.superusers:
-            return PermLevel.SUPERUSER
-
-        # 2. 检查QQ原生权限（群主/管理员）
+        """优先使用当前群成员的角色，频道等场景使用框架统一群信息。"""
         try:
-            info = await event.bot.get_group_member_info(
-                group_id=int(group_id), user_id=int(user_id), no_cache=True
-            )
-            role = info.get("role", "unknown")
-            if role == "owner":
-                return PermLevel.OWNER
-            if role == "admin":
-                return PermLevel.ADMIN
+            if role := qq_sender_role(event):
+                return {"owner": PermLevel.OWNER, "admin": PermLevel.ADMIN}.get(
+                    role, PermLevel.MEMBER
+                )
+            if event.get_platform_name() == "aiocqhttp" and getattr(event, "bot", None):
+                member = await event.bot.get_group_member_info(
+                    group_id=int(group_id), user_id=int(uid), no_cache=True
+                )
+                return {"owner": PermLevel.OWNER, "admin": PermLevel.ADMIN}.get(
+                    member.get("role"), PermLevel.MEMBER
+                )
+            group = await event.get_group(group_id=group_id)
+            if group:
+                owner = getattr(group, "group_owner", None)
+                if owner and uid == str(owner):
+                    return PermLevel.OWNER
+                admins = getattr(group, "group_admins", None) or ()
+                if uid in map(str, admins):
+                    return PermLevel.ADMIN
         except Exception:
-            logger.warning(f"无法获取用户 {user_id} 在群 {group_id} 的原生权限信息。")
-            pass
-
-        # 3. 检查是否为插件数据库中手动设置的管理员
-        if self.recorder and await self.recorder.is_plugin_group_admin(
-            group_id, user_id
-        ):
-            return PermLevel.ADMIN  # 插件管理员等同于QQ管理员
-
-        # 4. 如果以上都不是，则为普通成员
+            logger.warning(
+                "无法获取群成员身份，将仅检查插件管理员授权。", exc_info=True
+            )
         return PermLevel.MEMBER
 
-    # 简化：perm_block 现在只检查用户权限，不再检查机器人自身或@对象
-    async def perm_block(
-        self, event: AiocqhttpMessageEvent, perm_key: str
-    ) -> str | None:
-        user_level = await self.get_perm_level(event, user_id=event.get_sender_id())
-        required_level = self.perms.get(perm_key)
+    async def perm_block(self, event: AstrMessageEvent, perm_key: str) -> str | None:
+        """仅检查消息发送者；私聊不能使用群内身份。"""
+        uid = str(event.get_sender_id() or "")
+        if uid and (event.is_admin() or uid in self.superusers):
+            return None
+        required = self.requirements.get(perm_key, PermLevel.SUPERUSER)
+        if required == PermLevel.SUPERUSER:
+            return "❌ 此指令仅限超管使用。"
+        group_id = event.get_group_id()
+        if uid and group_id:
+            if await self._native_level(event, group_id, uid) <= required:
+                return None
+            if (
+                required == PermLevel.ADMIN
+                and await self.recorder.is_plugin_group_admin(group_id, uid)
+            ):
+                return None
+        return f"❌ 您的权限不足以使用此指令（需要：{required}）。"
 
-        if required_level is None:
-            return None # 如果指令没有在perms中定义，则不进行权限控制
 
-        if user_level > required_level:
-            return f"❌ 您的权限（{user_level}）不足以使用此指令（需要：{required_level}）"
-
-        return None
-
-
-# 简化：装饰器不再需要 bot_perm 和 check_at 参数
 def perm_required(perm_key: str | None = None):
-    """权限检查装饰器。"""
-    def decorator(
-        func: Callable[..., Union[AsyncGenerator[Any, Any], Awaitable[Any]]],
-    ) -> Callable[..., AsyncGenerator[Any, Any]]:
-        actual_perm_key = perm_key or func.__name__
-        @wraps(func)
-        async def wrapper(
-            plugin_instance: Any,
-            event: AiocqhttpMessageEvent,
-            *args: Any,
-            **kwargs: Any,
-        ) -> AsyncGenerator[Any, Any]:
-            perm_manager = PermissionManager.get_instance()
+    """统一管理指令的鉴权、失败回执和事件终止，保留异步生成器语义。"""
 
-            if not perm_manager._initialized:
-                logger.error(f"PermissionManager 未初始化（尝试访问权限项：{perm_key}）")
-                yield event.plain_result("内部错误：权限系统未正确加载")
+    def decorator(handler):
+        key = perm_key or handler.__name__
+
+        @wraps(handler)
+        async def wrapper(self, event: AstrMessageEvent, *args, **kwargs):
+            try:
+                denial = await self.permission_manager.perm_block(event, key)
+                if denial:
+                    yield event.plain_result(denial)
+                    return
+                async for result in handler(self, event, *args, **kwargs):
+                    yield result
+            except Exception:
+                logger.error(f"管理指令 {key} 执行失败", exc_info=True)
+                yield event.plain_result("操作失败，请检查后台日志。")
+            finally:
                 event.stop_event()
-                return
-
-            # 判断权限
-            result = await perm_manager.perm_block(event, perm_key=actual_perm_key)
-            if result:
-                yield event.plain_result(result)
-                event.stop_event()
-                return
-
-            # 执行原始方法
-            if inspect.isasyncgenfunction(func):
-                async for item in func(plugin_instance, event, *args, **kwargs):
-                    yield item
-            else:
-                await cast(
-                    Awaitable[Any], func(plugin_instance, event, *args, **kwargs)
-                )
 
         return wrapper
+
     return decorator

@@ -1,5 +1,16 @@
-name: astrbot_plugin_mememaker_api # 这是你的插件的唯一识别名。
-desc: 表情包制作插件(api版)，功能齐全，需要调用 meme-generator 服务 # 插件简短描述
-version: v1.0.1 # 插件版本号。格式：v1.1.1 或者 v1.1
-author: jmt059 # 作者
-repo: https://github.com/jmt059/astrbot_plugin_mememaker_api # 插件的仓库地址
+name: astrbot_plugin_mememaker_api # 插件唯一识别名（必须是合法 Python 标识符，市场安装时目录会以此命名）
+display_name: 表情包制作 Meme Maker API # 插件市场 / WebUI 展示名
+short_desc: 发送图片、文字或 @用户制作表情，支持图片处理和 GIF 工具。
+desc: 基于 meme-generator-rs 的表情包制作插件，支持本地运行或连接远程 API，提供快捷指令、交互补参、第三方表情库管理、群权限和调用统计。基于 jmt059/astrbot_plugin_mememaker_api 二次开发。
+version: "2.3.0" # 插件版本号
+author: monbed # 作者
+repo: https://github.com/monbed/astrbot_plugin_mememaker_api # 插件的仓库地址
+astrbot_version: ">=4.30.0"
+support_platforms:
+  - aiocqhttp
+  - qq_official
+  - qq_official_webhook
+tags:
+  - meme
+  - 表情包
+  - image

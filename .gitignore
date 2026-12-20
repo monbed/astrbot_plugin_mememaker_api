@@ -1,2 +1,5 @@
 __pycache__/
 *.pyc
+.devdeps/
+.ruff_cache/
+.venv/

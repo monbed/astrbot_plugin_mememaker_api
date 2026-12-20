@@ -1,115 +1,172 @@
+"""图片工具参数解析及调用；消息读图、结果发送分别复用制作与发送处理器。"""
+
 import re
-import asyncio
-from typing import Dict, Any, List, Optional
+from contextlib import aclosing
 
-import astrbot.api.message_components as Comp
-from astrbot.api.event import AstrMessageEvent
 from astrbot.api import logger
+from astrbot.api.event import AstrMessageEvent
 
-from ..exceptions import ArgParseError, APIError
+from ..client import SIZE_ERROR, check_crop, check_duration, check_number, check_size
+from ..core.utils import AVATAR_MISSING
+from ..exceptions import APIError, ArgParseError
+
+SINGLE_TOOLS = {
+    "flip_horizontal",
+    "flip_vertical",
+    "grayscale",
+    "invert",
+    "gif_reverse",
+    "gif_split",
+    "resize",
+    "rotate",
+    "crop",
+    "gif_change_duration",
+}
+MULTI_TOOLS = {"merge_horizontal", "merge_vertical", "gif_merge"}
+DEFAULT_FRAME_SECONDS = 0.1
+
+
+def _number(text: str, label: str) -> float:
+    """将输入格式错误转换为面向用户的提示。"""
+    try:
+        return float(text)
+    except ValueError:
+        raise ArgParseError(f"{label}应为数字。") from None
+
 
 class ToolHandlers:
-    """一个 Mixin 类，包含所有图片工具相关的指令处理器和辅助函数"""
+    """用白名单将图片工具指令映射到两个后端共有的接口。"""
 
-    async def handle_image_tool(self, event: AstrMessageEvent, operation: str, arg_text: str):
+    async def handle_image_tool(
+        self, event: AstrMessageEvent, operation: str, arg_text: str
+    ):
+        """验证参数、读取原图并在指令管道中发送处理结果。"""
         try:
-            op_config = {"merge_horizontal": 2, "merge_vertical": 2, "gif_merge": 2}
-            min_images = op_config.get(operation, 1)
-            image_ids = await self._get_images_for_tool(event, min_images=min_images)
-            if not image_ids:
-                return
-
-            result_obj = None
-            if operation == "resize":
-                width, height = self._parse_resize_args(arg_text)
-                result_obj = await self.api_client.resize(image_ids[0], width, height)
-            elif operation == "crop":
-                image_info = await self.api_client.inspect_image(image_ids[0])
-                left, top, right, bottom = self._parse_crop_args(arg_text, image_info)
-                result_obj = await self.api_client.crop(image_ids[0], left, top, right, bottom)
-            elif operation == "gif_change_duration":
-                image_info = await self.api_client.inspect_image(image_ids[0])
-                duration = self._parse_gif_change_duration_args(arg_text, image_info)
-                result_obj = await self.api_client.gif_change_duration(image_ids[0], duration)
-            elif operation in ["flip_horizontal", "flip_vertical", "grayscale", "invert", "gif_reverse"]:
-                result_obj = await getattr(self.api_client, operation)(image_ids[0])
-            elif operation == "gif_split":
-                result_obj = await self.api_client.gif_split(image_ids[0])
-            elif operation in ["merge_horizontal", "merge_vertical"]:
-                result_obj = await getattr(self.api_client, operation)(image_ids)
-            elif operation == "rotate":
-                degrees = float(arg_text or 90.0)
-                result_obj = await self.api_client.rotate(image_ids[0], degrees)
-            elif operation == "gif_merge":
-                duration = float(arg_text or 0.1)
-                result_obj = await self.api_client.gif_merge(image_ids, duration)
-            
-            async for r in self._send_results(event, result_obj):
-                yield r
-
-        except (APIError, ValueError, ArgParseError) as e:
-            yield event.plain_result(f"操作失败: {e}")
-        except Exception as e:
-            logger.error(f"图片操作 {operation} 失败: {e}", exc_info=True)
-            yield event.plain_result(f"图片操作失败: {e}")
+            result = await self._run_tool(event, operation, arg_text.strip())
+            async with aclosing(self._send_results(event, result)) as replies:
+                async for reply in replies:
+                    yield reply
+        except (APIError, ArgParseError) as exc:
+            yield event.plain_result(f"操作失败：{exc}")
+        except Exception:
+            logger.error("图片操作 %s 失败", operation, exc_info=True)
+            yield event.plain_result("图片处理失败，请稍后重试。")
         finally:
             event.stop_event()
 
-    async def _get_images_for_tool(self, event: AstrMessageEvent, min_images: int = 1) -> List[str]:
-        """从消息中提取所需数量的图片，上传并返回 image_id 列表"""
-        image_bytes_list = await self._get_images_from_message(event)
-        
-        if len(image_bytes_list) < min_images:
-            # 如果不够，自动补充发送者头像
-            if self.use_sender_when_no_image:
-                if b := await self._get_avatar(event.get_sender_id()):
-                    image_bytes_list.insert(0, b)
+    async def _run_tool(self, event: AstrMessageEvent, operation: str, text: str):
+        """无需原图的参数先解析，避免无效指令触发下载和上传。"""
+        if operation not in SINGLE_TOOLS and operation not in MULTI_TOOLS:
+            raise ArgParseError("未知的图片工具。")
+        args = ()
+        if operation == "rotate":
+            degrees = _number(text, "旋转角度") if text else 90.0
+            check_number(degrees, "旋转角度")
+            args = (degrees,)
+        elif operation == "resize":
+            args = self._parse_resize_args(text)
+        elif operation == "crop":
+            return await self._crop(event, text)
+        elif operation == "gif_merge":
+            seconds = _number(text, "帧间隔") if text else DEFAULT_FRAME_SECONDS
+            check_duration(seconds)
+            args = (seconds,)
+        elif operation == "gif_change_duration":
+            return await self._change_duration(event, text)
+        elif text:
+            raise ArgParseError("该工具无需文字参数，请直接提供图片。")
 
-        if len(image_bytes_list) < min_images:
-            raise ArgParseError(f"图片数量不足，此操作需要 {min_images} 张图片。")
-        
-        images_to_upload = image_bytes_list[:min_images] if min_images > 0 else image_bytes_list
-        tasks = [self.api_client.upload_image(img_bytes) for img_bytes in images_to_upload]
-        return await asyncio.gather(*tasks)
+        multiple = operation in MULTI_TOOLS
+        ids = await self._get_images_for_tool(event, min_images=2 if multiple else 1)
+        return await getattr(self.api_client, operation)(
+            ids if multiple else ids[0], *args
+        )
 
-    def _parse_resize_args(self, text: str) -> (Optional[int], Optional[int]):
-        width, height = None, None
-        if match := re.fullmatch(r"(\d{1,4})?[*xX, ](\d{1,4})?", text):
-            w, h = match.groups()
-            if w: width = int(w)
-            if h: height = int(h)
-            return width, height
-        raise ArgParseError("缩放尺寸格式不正确，请使用如: 100x200, 100x, x200")
-        
-    def _parse_crop_args(self, text: str, image_info: Dict) -> (int, int, int, int):
-        if match := re.fullmatch(r"(\d{1,4})[, ](\d{1,4})[, ](\d{1,4})[, ](\d{1,4})", text):
-            return tuple(map(int, match.groups()))
-        img_w, img_h = image_info["width"], image_info["height"]
-        if match := re.fullmatch(r"(\d{1,4})[*xX, ](\d{1,4})", text):
-            width, height = map(int, match.groups())
-        elif match := re.fullmatch(r"(\d{1,2})[:：比](\d{1,2})", text):
-            wp, hp = map(int, match.groups())
-            size = min(img_w / wp, img_h / hp)
-            width, height = int(wp * size), int(hp * size)
+    async def _get_images_for_tool(
+        self, event: AstrMessageEvent, min_images: int = 1
+    ) -> list[str]:
+        """单图工具只上传首图，拼接和合成保留全部素材及其原始顺序。"""
+        images = [
+            data for data, _ in await self._get_images_from_message(event) if data
+        ]
+        if len(images) < min_images and event.get_extra(AVATAR_MISSING):
+            raise ArgParseError("无法获取被提及用户的头像，请直接发送图片。")
+        if len(images) < min_images and self.use_sender_when_no_image:
+            avatar = await self._get_avatar(event.get_sender_id(), event=event)
+            if avatar:
+                images.insert(0, avatar)
+        if len(images) < min_images:
+            raise ArgParseError(f"图片数量不足，此操作至少需要 {min_images} 张图片。")
+        if min_images == 1:
+            images = images[:1]
+        return [await self.api_client.upload_image(image) for image in images]
+
+    @staticmethod
+    def _parse_resize_args(text: str) -> tuple[int | None, int | None]:
+        """保留省略的维度，缩放时由后端按比例补齐。"""
+        match = re.fullmatch(
+            r"(\d{1,4})?\s*(?:[*xX×,，]|\s)\s*(\d{1,4})?", text.strip()
+        )
+        if not match:
+            raise ArgParseError(SIZE_ERROR)
+        width, height = (int(x) if x else None for x in match.groups())
+        check_size(width, height)
+        return width, height
+
+    async def _crop(self, event: AstrMessageEvent, text: str) -> bytes:
+        """坐标直接传给客户端；中心尺寸和宽高比需先读取原图换算。"""
+        if re.fullmatch(r"\d{1,4}(?:(?:\s*[,，]\s*|\s+)\d{1,4}){3}", text):
+            box = tuple(map(int, re.split(r"[,，\s]+", text)))
+            (image,) = await self._get_images_for_tool(event)
+            check_crop(*box, image_info=await self.api_client.inspect_image(image))
+            return await self.api_client.crop(image, *box)
+
+        ratio = re.fullmatch(r"(\d{1,4})\s*[:：比]\s*(\d{1,4})", text)
+        if ratio:
+            width, height = map(int, ratio.groups())
+            check_size(width, height, ratio=True)
         else:
-            raise ArgParseError("裁剪格式不正确，请使用如: 0,0,100,100 或 100x100 或 16:9")
-        left = (img_w - width) // 2; top = (img_h - height) // 2
-        return left, top, left + width, top + height
-        
-    def _parse_gif_change_duration_args(self, text: str, image_info: Dict) -> float:
-        p_float = r"\d{0,3}\.?\d{1,3}"
-        if match := re.fullmatch(rf"({p_float})fps", text, re.I):
-            duration = 1 / float(match.group(1))
-        elif match := re.fullmatch(rf"({p_float})(m?)s", text, re.I):
-            duration = float(match.group(1)) / 1000 if match.group(2) else float(match.group(1))
+            width, height = self._parse_resize_args(text)
+            if width is None or height is None:
+                raise ArgParseError(
+                    "裁剪请指定坐标、完整尺寸或比例，例如 0,0,100,100、100x100 或 16:9。"
+                )
+        (image,) = await self._get_images_for_tool(event)
+        info = await self.api_client.inspect_image(image)
+        img_w, img_h = info["width"], info["height"]
+        if ratio:
+            width, height = (
+                min(img_w, img_h * width // height),
+                min(img_h, img_w * height // width),
+            )
+        left, top = (img_w - width) // 2, (img_h - height) // 2
+        box = left, top, left + width, top + height
+        check_crop(*box, image_info=info)
+        return await self.api_client.crop(image, *box)
+
+    async def _change_duration(self, event: AstrMessageEvent, text: str) -> bytes:
+        """只有相对变速需要读取原图帧间隔。"""
+        match = re.fullmatch(
+            r"(\d+(?:\.\d+)?|\.\d+)\s*(fps|ms|s|x|倍速?|%)", text.strip(), re.IGNORECASE
+        )
+        if not match:
+            raise ArgParseError(
+                "变速格式不正确，请使用 0.5x、50%、20fps、50ms 或 0.05s。"
+            )
+        value = float(match[1])
+        check_number(value, "变速参数", positive=True)
+        unit = match[2].lower()
+        if unit == "fps":
+            seconds = 1 / value
+        elif unit in {"ms", "s"}:
+            seconds = value / 1000 if unit == "ms" else value
         else:
-            duration = image_info.get("average_duration") or 0.1
-            if match := re.fullmatch(rf"({p_float})(?:x|X|倍速?)", text):
-                duration /= float(match.group(1))
-            elif match := re.fullmatch(rf"({p_float})%", text):
-                duration /= float(match.group(1)) / 100
-            else:
-                raise ArgParseError("变速格式不正确，请使用如: 0.5x, 50%, 20fps, 0.05s")
-        if duration < 0.02:
-            raise ArgParseError(f"帧间隔必须大于 0.02s (50fps)，当前为 {duration:.3f}s")
-        return duration
+            (image,) = await self._get_images_for_tool(event)
+            info = await self.api_client.inspect_image(image)
+            average = info.get("average_duration") or DEFAULT_FRAME_SECONDS
+            seconds = average * (100 if unit == "%" else 1) / value
+            check_duration(seconds, change=True)
+            return await self.api_client.gif_change_duration(image, seconds)
+        check_duration(seconds, change=True)
+        (image,) = await self._get_images_for_tool(event)
+        return await self.api_client.gif_change_duration(image, seconds)

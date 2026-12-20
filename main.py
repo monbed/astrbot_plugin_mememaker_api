@@ -1,37 +1,63 @@
 import asyncio
-import re
 import os
-import json
-import inspect
-from typing import Dict, List, Set, Optional, Any
+from collections import OrderedDict
+from contextlib import AsyncExitStack
+from pathlib import Path
 
-# 核心导入
-from astrbot.api.event import filter, AstrMessageEvent
-from astrbot.api.star import Context, Star, register, StarTools
-from astrbot.api import logger, AstrBotConfig
-from astrbot.core.star.filter.event_message_type import EventMessageType
-from .core.permission import PermissionManager
+from astrbot.api import AstrBotConfig, logger
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.star import Context, Star, StarTools
 
-# --- 从我们自己的模块中导入所有“零件” ---
 from .api_client import APIClient
+from .core.permission import PermissionManager
+from .core.settings import load_settings
+from .core.utils import extract_plain_text, is_qq_official, prepare_reply, session_key
+from .external_packs import ExternalPackManager
+from .handlers.delivery import DeliveryHandlers
+from .handlers.generation import PREFETCHED_IMAGES_EXTRA_KEY, GenerationHandlers
+from .handlers.help import HelpHandlers
+from .handlers.info import InfoHandlers
+from .handlers.management import ManagementHandlers
+from .handlers.search import SearchHandlers
+from .handlers.statistics import StatisticsHandlers
+from .handlers.tools import ToolHandlers
+from .local_client import LocalMemeClient
 from .manager import MemeManager
 from .recorder import StatsRecorder
 
-# 导入所有处理器 Mixin
-from .handlers.help import HelpHandlers
-from .handlers.search import SearchHandlers
-from .handlers.management import ManagementHandlers
-from .handlers.statistics import StatisticsHandlers
-from .handlers.tools import ToolHandlers
-from .handlers.generation import GenerationHandlers, UserInGroupSessionFilter
-from .handlers.info import InfoHandlers
+# 限制去重表占用；与 QQ 的单条消息回复额度无关。
+_QQ_RECENT_MESSAGES = 1024
 
-@register(
-    "meme_maker_api", 
-    "Meme Bot", 
-    "功能完善的表情包与图片工具插件", 
-    "5.1.0" # 升级为原生撤回版
-)
+_TOOLS = {
+    "水平翻转": "flip_horizontal",
+    "竖直翻转": "flip_vertical",
+    "旋转": "rotate",
+    "缩放": "resize",
+    "裁剪": "crop",
+    "灰度": "grayscale",
+    "反色": "invert",
+    "水平拼接": "merge_horizontal",
+    "竖直拼接": "merge_vertical",
+    "纵向拼接": "merge_vertical",
+    "gif分解": "gif_split",
+    "gif合成": "gif_merge",
+    "gif倒放": "gif_reverse",
+    "gif变速": "gif_change_duration",
+}
+
+
+def _user_message(event: AstrMessageEvent) -> bool:
+    """排除程序唤醒、按钮、视图回调以及机器人自己的消息。"""
+    if (
+        event.event_kind != "message"
+        or event.is_button_interaction()
+        or event.get_ui_interaction() is not None
+    ):
+        return False
+    sender = str(event.get_sender_id() or "")
+    return bool(sender) and sender != str(event.get_self_id() or "")
+
+
 class MemeMakerApiPlugin(
     Star,
     HelpHandlers,
@@ -40,66 +66,28 @@ class MemeMakerApiPlugin(
     ManagementHandlers,
     StatisticsHandlers,
     ToolHandlers,
-    GenerationHandlers
+    GenerationHandlers,
+    DeliveryHandlers,
 ):
-    """
-    一个功能强大、高度模块化的表情包制作与图片处理插件。
-    """
+    """表情制作、图片工具和表情库管理。"""
+
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
         self.config = config
-        self.logger = logger
-        
-        # 1. 加载配置
-        self.api_url = self.config.get("meme_generator_base_url", "http://127.0.0.1:2233/")
-        if not self.api_url.endswith('/'):
-            self.api_url += '/'
-        
-        main_config = self.context.get_config()
-        self.prefix = self.config.get("command_prefix", "-")
-        self.superusers: List[str] = [str(uid) for uid in main_config.get("admins_id", [])]
-        
-        self.timeout = self.config.get("timeout", 20)
-        self.fuzzy_match = self.config.get("fuzzy_match", True)
-        self.use_sender_when_no_image = self.config.get("use_sender_when_no_image", True)
-        self.bot_name = self.config.get("bot_display_name", "Meme Bot")
-                
-        self.label_new_days = self.config.get("label_new_days", 7)
-        self.label_hot_days = self.config.get("label_hot_days", 30)
-        self.label_hot_threshold = self.config.get("label_hot_threshold", 20)
-
-        interactive_config = self.config.get("interactive_settings", {})
-        self.interactive_enabled = interactive_config.get("enabled", True)
-        self.session_timeout = interactive_config.get("timeout", 60)
-        recall_config = interactive_config.get("recall", {})
-        self.recall_enabled = recall_config.get("enabled", False)
-
-        reprompt_config = interactive_config.get("smart_reprompt", {})
-        self.reprompt_enabled = reprompt_config.get("enabled", True)
-        self.reprompt_threshold = reprompt_config.get("threshold", 2)
-        
-        multi_image_config = self.config.get("multi_image_options", {})
-        self.direct_send_threshold = multi_image_config.get("direct_send_threshold", 3)
-        self.send_forward_msg = multi_image_config.get("send_forward_msg", True)
-        self.send_as_zip_enabled = multi_image_config.get("send_as_zip_enabled", True)
-        self.zip_threshold = multi_image_config.get("zip_threshold", 20)
-        self.zip_use_base64 = multi_image_config.get("zip_use_base64", False)
-
-        # 2. 初始化所有管理器
-        self.api_client = APIClient(self.api_url, self.timeout)
         self.meme_manager = MemeManager()
-        
-        # 【核心修正】使用框架提供的标准方法获取数据目录
-        data_dir = StarTools.get_data_dir("meme_maker_api")
-        data_dir.mkdir(parents=True, exist_ok=True)  # 使用 pathlib 的方法创建目录
-        self.db_path = data_dir / "usage_stats.db"   # 使用 pathlib 的 / 运算符拼接路径
-        self.recorder = StatsRecorder(self.db_path)
-
-        self.recall_message_ids: Dict[str, List[str]] = {}
-        self.active_sessions: Dict[str, Any] = {}
-
-        # 3. 构建指令到处理器的映射
-        self.cmd_map = {
+        self.pack_lock = asyncio.Lock()
+        self._resources = AsyncExitStack()
+        self._background_tasks: set[asyncio.Task] = set()
+        self.active_sessions: dict[str, asyncio.Queue[AstrMessageEvent] | None] = {}
+        self.search_sessions = {}
+        self.processing_events = set()
+        # 官 Q 可能在 handler 返回后重投。只缓存已消费的消息标识，不保留图片或事件对象。
+        self._handled_qq: OrderedDict[tuple[str, str], None] = OrderedDict()
+        self._ready = False
+        self._closing = False
+        self.tools = _TOOLS
+        self.commands = {
+            "表情帮助": self.handle_meme_help,
             "表情列表": self.handle_meme_list,
             "表情详情": self.handle_meme_info,
             "表情详细": self.handle_meme_info,
@@ -111,104 +99,251 @@ class MemeMakerApiPlugin(
             "全局禁用表情": self.handle_global_disable_meme,
             "全局启用表情": self.handle_global_enable_meme,
             "群管理员": self.handle_group_admin_manager,
-            "表情调用统计": self.handle_meme_stats,
-            "随机表情": self.handle_random_meme,
-            "水平翻转": "flip_horizontal",
-            "竖直翻转": "flip_vertical",
-            "旋转": "rotate",
-            "缩放": "resize",
-            "裁剪": "crop",
-            "灰度": "grayscale",
-            "反色": "invert",
-            "水平拼接": "merge_horizontal",
-            "竖直拼接": "merge_vertical",
-            "gif分解": "gif_split",
-            "gif合成": "gif_merge",
-            "gif倒放": "gif_reverse",
-            "gif变速": "gif_change_duration"
+            "表情库列表": self.handle_pack_list,
+            "扩展表情列表": self.handle_pack_list,
+            "添加表情库": self.handle_pack_add,
+            "更新表情库": self.handle_pack_update,
+            "删除表情库": self.handle_pack_remove,
         }
-
-        # 4. 启动后台任务
-        asyncio.create_task(self.meme_manager.refresh_memes(self.api_client))
-        
-        PermissionManager.get_instance(
-            superusers=self.superusers,
-            perms=self.config.get("perms", {}),
-            recorder_instance=self.recorder
+        self._command_names = sorted(
+            (*self.commands, *self.tools, "随机表情"), key=len, reverse=True
         )
-        logger.info("权限系统在插件初始化时加载完成。")
-        self.processing_events = set()
 
-    @filter.event_message_type(EventMessageType.ALL, priority=100)
-    async def universal_handler(self, event: AstrMessageEvent):
-        if str(event.get_sender_id()) == str(event.get_self_id()): return
+    def _configure(self, settings: dict):
+        """处理器只读取已校验的配置，用户配置本身仅在管理指令保存时修改。"""
+        basic = settings["basic"]
+        self.pack_management_enabled = not basic["api_url"]
+        self.prefix = basic["command_prefix"]
+        self.timeout = basic["timeout"]
+        self.fuzzy_match = basic["fuzzy_match"]
+        self.use_sender_when_no_image = basic["use_sender_when_no_image"]
+        interactive = settings["interactive_settings"]
+        self.interactive_enabled = interactive["enabled"]
+        self.session_timeout = interactive["timeout"]
+        self.recall_enabled = interactive["recall_prompts"]
+        self.reprompt_threshold = interactive["reprompt_threshold"]
+        multi = settings["multi_image_options"]
+        self.direct_send_threshold = multi["direct_send_threshold"]
+        self.send_forward_msg = multi["send_forward_msg"]
+        self.zip_threshold = multi["zip_threshold"]
+        self.zip_use_base64 = multi["zip_use_base64"]
 
-        session_id = UserInGroupSessionFilter().filter(event)
-        if session_id in self.active_sessions:
-            session_future = self.active_sessions[session_id].get("future")
-            if session_future and not session_future.done():
-                session_future.set_result(event)
-                event.stop_event()
-                return
-
-        event_key = None
+    async def initialize(self):
+        """先完成本地状态初始化，下载和构建索引不阻塞 AstrBot 启动。"""
         try:
-            event_key = (event.get_session_id(), event.message_obj.message_id)
-            if event_key in self.processing_events: return
-            self.processing_events.add(event_key)
-        except Exception: return
+            settings = load_settings(self.config)
+            self._configure(settings)
+            data_dir = StarTools.get_data_dir()
+            self.recorder = StatsRecorder(data_dir / "usage_stats.db")
+            self._resources.push_async_callback(self.recorder.close)
+            await self.recorder.initialize()
+            admins = self.context.get_config().get("admins_id", [])
+            self.permission_manager = PermissionManager(
+                admins if isinstance(admins, list) else [],
+                settings["perms"],
+                self.recorder,
+            )
+            check_updates = False
+            if self.pack_management_enabled:
+                packs = settings["external_packs"]
+                self.external_repos = packs["repos"]
+                check_updates = packs["auto_check_update_on_startup"]
+                managed_home = (data_dir / "meme_home").resolve()
+                previous = os.environ.get("MEME_HOME")
+                self.meme_home = (
+                    Path(
+                        packs["meme_home"].strip()
+                        or (previous or "").strip()
+                        or managed_home
+                    )
+                    .expanduser()
+                    .resolve()
+                )
+                os.environ["MEME_HOME"] = str(self.meme_home)
+                self._resources.callback(self._restore_home, previous)
+                self.pack_manager = ExternalPackManager(
+                    data_dir=data_dir,
+                    meme_home=self.meme_home,
+                    github_proxy=packs["github_proxy"],
+                    github_token=packs["github_token"],
+                    managed_home=self.meme_home == managed_home,
+                    timeout=self.timeout,
+                )
+                self._resources.push_async_callback(self.pack_manager.close)
+                self.api_client = LocalMemeClient(self.timeout)
+            else:
+                self.api_client = APIClient(settings["basic"]["api_url"], self.timeout)
+            self._resources.push_async_callback(self.api_client.close)
+            self._startup = self._create_background_task(self._bootstrap(check_updates))
+        except BaseException:
+            await self._resources.aclose()
+            raise
 
-        try:
-            message_text = event.get_message_str().strip()
-            if not message_text.startswith(self.prefix): return
-            
-            cleaned_text = message_text[len(self.prefix):].strip()
-            if not cleaned_text: return
+    def _restore_home(self, previous: str | None):
+        """不覆盖运行中由其他组件修改的环境变量。"""
+        if os.environ.get("MEME_HOME") == str(self.meme_home):
+            if previous is None:
+                os.environ.pop("MEME_HOME", None)
+            else:
+                os.environ["MEME_HOME"] = previous
 
-            if "表情统计" in cleaned_text:
-                async for r in self.handle_meme_stats(event, cleaned_text): yield r
+    async def _bootstrap(self, check_updates: bool):
+        """隔离检查结束前禁止任何指令触发 Rust 的首次加载。"""
+        if self.pack_management_enabled:
+            try:
+                async with self.pack_lock:
+                    results = await self.pack_manager.sync_all(
+                        self.external_repos, check_updates=check_updates
+                    )
+                    for result in results:
+                        log = (
+                            logger.warning
+                            if result.status in ("failed", "partial")
+                            else logger.info
+                        )
+                        log("表情库 %s：%s", result.repo_key, result.message)
+            except Exception:
+                logger.error("表情库启动检查失败", exc_info=True)
                 return
-            
-            sorted_cmds = sorted(self.cmd_map.keys(), key=len, reverse=True)
-            for cmd in sorted_cmds:
-                if cmd == "表情统计": continue
-                if cleaned_text.startswith(cmd):
-                    arg_text = cleaned_text[len(cmd):].strip()
-                    handler_or_op = self.cmd_map[cmd]
+            try:
+                await self.api_client.check_resources()
+            except Exception:
+                logger.warning("素材检查失败，将使用已有素材", exc_info=True)
+        await self.meme_manager.refresh_memes(self.api_client)
+        # 首次拉取失败也允许管理员使用刷新指令恢复。
+        self._ready = True
 
-                    if isinstance(handler_or_op, str):
-                        # 图片工具，是生成器，需要 async for
-                        async for r in self.handle_image_tool(event, handler_or_op, arg_text): yield r
-                    else:
-                        # 【核心修正】检查处理器是“生成器”还是“协程”
-                        if inspect.isasyncgenfunction(handler_or_op):
-                            # 如果是生成器 (如 handle_meme_search), 则使用 async for
-                            async for r in handler_or_op(event, arg_text):
-                                yield r
-                        else:
-                            # 如果是协程 (如 meme_generate_handler), 则创建后台任务
-                            asyncio.create_task(handler_or_op(event, arg_text))
-                    return
+    async def _save_plugin_config(self):
+        """4.30 的异步保存返回 False 表示快照已过期。"""
+        if not await self.config.save_config_async():
+            raise RuntimeError("配置已变更，未保存旧快照")
 
-            for sc_data in self.meme_manager.shortcuts:
-                if await self.recorder.is_meme_disabled(sc_data["meme"].key, event.get_group_id()): continue
-                if match := sc_data["pattern"].fullmatch(cleaned_text):
-                    asyncio.create_task(self.handle_shortcut(event, sc_data["meme"], sc_data["shortcut"], match))
-                    return
-            
-            if keyword := self.meme_manager.find_keyword_in_text(cleaned_text, self.fuzzy_match):
-                if meme_info := self.meme_manager.find_meme_by_keyword(keyword):
-                    if not await self.recorder.is_meme_disabled(meme_info.key, event.get_group_id()):
-                        # 【核心修正】确保此处也使用 asyncio.create_task
-                        asyncio.create_task(self.meme_generate_handler(event, meme_info, cleaned_text))
-                        
-        finally:
-            # 在 finally 块中，先检查 event_key 是否已被成功赋值
-            if event_key:
-                self.processing_events.discard(event_key)
+    def _create_background_task(self, coroutine):
+        """统一跟踪后台任务，并及时读取异常。"""
+
+        def done(task):
+            self._background_tasks.discard(task)
+            if not task.cancelled() and (exc := task.exception()):
+                logger.error("表情后台任务失败", exc_info=exc)
+
+        task = asyncio.create_task(coroutine)
+        self._background_tasks.add(task)
+        task.add_done_callback(done)
+        return task
 
     async def terminate(self):
-        """插件卸载/停用时调用，用于释放资源"""
-        await self.api_client.close()
-        await self.recorder.close()
-        logger.info("MemeMakerApiPlugin 成功终止，所有连接已关闭。")
+        """停止接收新消息，等待任务和连接清理完成。"""
+        self._closing = True
+        tasks = tuple(self._background_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.active_sessions.clear()
+        for page in self.search_sessions.values():
+            page.timer.cancel()
+        self.search_sessions.clear()
+        self.processing_events.clear()
+        self._handled_qq.clear()
+        await self._resources.aclose()
+
+    async def _prefetch_images(self, event: AstrMessageEvent):
+        """在 AstrBot 清理临时图片前保存字节；空列表也是已预取的结果。"""
+        if event.get_extra(PREFETCHED_IMAGES_EXTRA_KEY) is None:
+            images = await self._get_images_from_message(event)
+            event.set_extra(PREFETCHED_IMAGES_EXTRA_KEY, images)
+
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=100)
+    async def universal_handler(self, event: AstrMessageEvent):
+        """优先处理当前用户的补参和翻页，再解析带前缀的命令。"""
+        if self._closing or not _user_message(event):
+            return
+        session = session_key(event)
+        message = getattr(event.message_obj, "message_id", None)
+        key = (session, str(message or id(event)))
+        track_qq = bool(message) and is_qq_official(event)
+        if track_qq and key in self._handled_qq:
+            event.stop_event()
+            return
+        if key in self.processing_events:
+            return
+        self.processing_events.add(key)
+        try:
+            queue = self.active_sessions.get(session)
+            if queue is not None:
+                await self._prefetch_images(event)
+                if self.active_sessions.get(session) is queue and not queue.full():
+                    queue.put_nowait(event)
+                    event.stop_event()
+                    return
+            text = extract_plain_text(event)
+            if page := self.turn_page(session, text):
+                yield prepare_reply(event, event.plain_result(page))
+                event.stop_event()
+                return
+            if not text.startswith(self.prefix):
+                return
+            text = text[len(self.prefix) :].strip()
+            if not text:
+                return
+            cmd = next(
+                (name for name in self._command_names if text.startswith(name)), None
+            )
+            stats = self.parse_stats_query(text)
+            if not self._ready and cmd != "表情帮助":
+                if cmd or stats:
+                    status = event.plain_result(
+                        "表情库检查失败，请检查日志后重载插件。"
+                        if self._startup.done()
+                        else "表情库正在准备中，请稍后重试。"
+                    )
+                    yield prepare_reply(event, status)
+                    event.stop_event()
+                return
+            if stats:
+                results = self.handle_meme_stats(event, stats)
+            elif cmd and cmd != "随机表情":
+                args = text[len(cmd) :].strip()
+                if cmd in self.tools:
+                    results = self.handle_image_tool(event, self.tools[cmd], args)
+                else:
+                    results = self.commands[cmd](event, args)
+            else:
+                if cmd:
+                    handler, args = self.handle_random_meme, (text[len(cmd) :].strip(),)
+                else:
+                    trigger = await self.meme_manager.resolve(
+                        text, self.fuzzy_match, self.recorder, event.get_group_id()
+                    )
+                    if trigger is None:
+                        return
+                    if trigger.shortcut is not None:
+                        handler = self.handle_shortcut
+                        args = (
+                            trigger.meme,
+                            trigger.shortcut,
+                            trigger.match,
+                            trigger.arguments,
+                        )
+                    else:
+                        handler, args = (
+                            self.meme_generate_handler,
+                            (trigger.meme, trigger.arguments),
+                        )
+                await self._prefetch_images(event)
+                if not self._closing:
+                    self._create_background_task(handler(event, *args))
+                event.stop_event()
+                return
+            async for result in results:
+                yield prepare_reply(event, result)
+            event.stop_event()
+        except Exception:
+            logger.error("表情消息处理失败", exc_info=True)
+            yield prepare_reply(event, event.plain_result("表情处理失败，请稍后重试。"))
+            event.stop_event()
+        finally:
+            self.processing_events.discard(key)
+            if track_qq and event.is_stopped() and not self._closing:
+                self._handled_qq[key] = None
+                if len(self._handled_qq) > _QQ_RECENT_MESSAGES:
+                    self._handled_qq.popitem(last=False)

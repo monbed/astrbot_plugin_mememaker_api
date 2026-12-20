@@ -1,1 +1,3 @@
 filetype
+python-dateutil
+meme-generator~=0.2.0
