@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.12+-blue.svg)
 ![AstrBot](https://img.shields.io/badge/AstrBot-v4.30.0+-green.svg)
-![Version](https://img.shields.io/badge/plugin--version-2.3.0-blue)
+![Version](https://img.shields.io/badge/plugin--version-2.3.1-blue)
 
 这是一款为 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 设计的表情包制作与图片处理插件。您可以直接在聊天中发送图片、文字或 @一位用户来制作表情，也可以用它来裁剪图片、拼接图片和处理 GIF。
 
@@ -183,7 +183,7 @@
 | 基础设置 | 指令前缀、远程 API 地址、请求超时、模糊匹配、自动补头像 | `-`、本地运行、`20` 秒、开启匹配和补头像 |
 | 交互设置 | 等待补参、补参和翻页超时、撤回提示、连续无效输入提醒次数 | 开启等待、`60` 秒、不撤回、不提醒 |
 | 多图发送 | 直发张数、合并转发、ZIP 打包阈值、OneBot 使用 Base64 上传 | 最多直发 `3` 张、开启合并、超过 `20` 张打包、使用本地路径上传 |
-| 第三方表情库 | 仓库列表、启动更新、GitHub 代理、GitHub Token、自定义素材目录 | 仓库为空，开启启动更新，其余留空 |
+| 第三方表情库 | 仓库列表、启动更新、动态库与素材下载超时、GitHub 代理、GitHub Token、自定义素材目录 | 仓库为空，开启启动更新，下载超时 `300` 秒，其余留空 |
 | 权限设置 | 刷新表情、群内启用与禁用、查看管理列表 | 超管、管理员、超管 |
 
 无效输入提醒次数和 ZIP 打包阈值设为 `0` 表示关闭。多图优先直发；超过直发和打包两个阈值时尝试打包，其他情况按平台能力合并转发或逐张发送。合并转发时自动读取 OneBot 机器人昵称，获取失败时显示机器人 ID。

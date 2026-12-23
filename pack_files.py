@@ -13,9 +13,9 @@ import zipfile
 from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
-MAX_DOWNLOAD = 256 * 1024**2
-_MAX_TOTAL = 512 * 1024**2
-_MAX_ENTRIES = 20000
+MAX_DOWNLOAD = 1024**3
+_MAX_TOTAL = 2 * 1024**3
+_MAX_ENTRIES = 50000
 
 # 关闭内置表情：Rust 可能只记录加载失败并返回成功，不能只判断进程退出码。
 _PROBE = """

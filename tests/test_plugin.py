@@ -81,7 +81,7 @@ class Configuration(unittest.TestCase):
                 "basic": 5,
                 "interactive_settings": 4,
                 "multi_image_options": 4,
-                "external_packs": 5,
+                "external_packs": 6,
                 "perms": 3,
             },
         )
@@ -149,6 +149,8 @@ class Configuration(unittest.TestCase):
             ("interactive_settings", "reprompt_threshold", -1),
             ("multi_image_options", "direct_send_threshold", 0),
             ("multi_image_options", "zip_threshold", -1),
+            ("external_packs", "download_timeout", True),
+            ("external_packs", "download_timeout", 0),
         ):
             with self.subTest(group=group, key=key, value=value):
                 result = settings.load_settings(plugin_config(**{group: {key: value}}))
@@ -596,7 +598,12 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
     async def test_local_preflight_before_resource_and_catalog_load(self):
         plugin = main.MemeMakerApiPlugin(
             self.plugin.context,
-            plugin_config(external_packs={"auto_check_update_on_startup": False}),
+            plugin_config(
+                external_packs={
+                    "auto_check_update_on_startup": False,
+                    "download_timeout": 180,
+                }
+            ),
         )
         calls = []
         packs = NS(
@@ -620,6 +627,8 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(calls, ["packs", "resources", "catalog"])
                 packs.sync_all.assert_awaited_once_with([], check_updates=False)
                 self.assertTrue(factory.call_args.kwargs["managed_home"])
+                self.assertEqual(factory.call_args.kwargs["timeout"], 20)
+                self.assertEqual(factory.call_args.kwargs["download_timeout"], 180)
             finally:
                 await plugin.terminate()
 

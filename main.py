@@ -168,6 +168,7 @@ class MemeMakerApiPlugin(
                     github_token=packs["github_token"],
                     managed_home=self.meme_home == managed_home,
                     timeout=self.timeout,
+                    download_timeout=packs["download_timeout"],
                 )
                 self._resources.push_async_callback(self.pack_manager.close)
                 self.api_client = LocalMemeClient(self.timeout)

@@ -127,6 +127,9 @@ class Packs(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(m.detect_local_meme_generator_rustc())
 
     def test_safe_extraction(self):
+        self.assertEqual(files.MAX_DOWNLOAD, 1024**3)
+        self.assertEqual(files._MAX_TOTAL, 2 * 1024**3)
+        self.assertEqual(files._MAX_ENTRIES, 50000)
         data = archive(
             {
                 "a/resources/images/ok.png": b"img",
@@ -360,3 +363,6 @@ class Packs(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Authorization", a.kwargs["headers"])
         self.assertNotIn("Authorization", b.kwargs["headers"])
         self.assertFalse(a.kwargs["allow_redirects"])
+        self.assertIs(a.kwargs["timeout"], self.p._download_timeout)
+        self.assertIs(b.kwargs["timeout"], self.p._download_timeout)
+        self.assertNotEqual(self.p._download_timeout, self.p._timeout)

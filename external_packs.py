@@ -397,6 +397,7 @@ class ExternalPackManager:
         managed_home: bool = True,
         host_rustc: str | None = None,
         timeout: int = 60,
+        download_timeout: int = 300,
     ):
         self.data_dir = Path(data_dir)
         self.meme_home = Path(meme_home)
@@ -412,6 +413,7 @@ class ExternalPackManager:
         self.managed_home = managed_home
         self.host_rustc: str | None = (host_rustc or "").strip() or None
         self._timeout = aiohttp.ClientTimeout(total=timeout)
+        self._download_timeout = aiohttp.ClientTimeout(total=download_timeout)
         self._session: aiohttp.ClientSession | None = None
         self.host = detect_host_platform()
         self._sync_lock = asyncio.Lock()
@@ -840,7 +842,10 @@ class ExternalPackManager:
                 else {"User-Agent": "Mozilla/5.0"}
             )
             async with session.get(
-                final_url, headers=headers, allow_redirects=False
+                final_url,
+                headers=headers,
+                allow_redirects=False,
+                timeout=self._download_timeout,
             ) as resp:
                 if resp.status in (301, 302, 303, 307, 308):
                     final_url = urljoin(final_url, resp.headers["Location"])

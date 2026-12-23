@@ -105,6 +105,12 @@
         "description": "启动时检查并更新已安装的第三方库",
         "default": true
       },
+      "download_timeout": {
+        "type": "int",
+        "description": "动态库与素材下载超时时间（秒）",
+        "default": 300,
+        "hint": "第三方表情库的动态库与素材包下载请求超时。"
+      },
       "github_proxy": {
         "type": "string",
         "description": "GitHub 下载代理前缀（可选）",
